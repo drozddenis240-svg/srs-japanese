@@ -113,18 +113,12 @@ function defPath(){
 function defStats(){
   return {days: {}, xp: 0, streak: 0, best: 0, lastDay: '', freezes: 1, ach: {}, bestCombo: 0};
 }
-function load(){
-  var o = null;
-  try {
-    var raw = localStorage.getItem(KEY);
-    if (raw) o = JSON.parse(raw);
-  } catch (e) {
-    o = null;
-    try { localStorage.setItem(KEY + '_corrupt', String(raw || '')); } catch (e2) {}
-  }
+function normState(o){
   if (!o || typeof o !== 'object' || !Array.isArray(o.cards)) o = {cards: vocabCards(), vocabVersion: VOCAB_VERSION};
   o.gram = (o.gram && typeof o.gram === 'object' && !Array.isArray(o.gram)) ? o.gram : {};
   if (!o.gram.done || typeof o.gram.done !== 'object') o.gram.done = {};
+  o.gp = (o.gp && typeof o.gp === 'object' && !Array.isArray(o.gp)) ? o.gp : {done: {}, furi: 1};
+  if (!o.gp.done || typeof o.gp.done !== 'object') o.gp.done = {};
   o.settings = Object.assign(defSettings(), o.settings || {});
   o.stats = Object.assign(defStats(), o.stats || {});
   if (!o.stats.days) o.stats.days = {};
@@ -144,11 +138,14 @@ function load(){
   });
   return o;
 }
+function load(){ return normState(Store.readLocal()); }
 var state = load();
 var LITE = false, gLiteT = 0, MAPCV = true;
+function payload(){
+  return {cards: state.cards, settings: state.settings, stats: state.stats, path: state.path, gram: state.gram, gp: state.gp, vocabVersion: state.vocabVersion};
+}
 function save(){
-  try { localStorage.setItem(KEY, JSON.stringify({cards: state.cards, settings: state.settings, stats: state.stats, path: state.path, gram: state.gram, vocabVersion: state.vocabVersion})); }
-  catch (e) { toast('Не удалось сохранить: localStorage недоступен'); }
+  if (!Store.save(payload())) toast('Не удалось сохранить: хранилище браузера недоступно');
 }
 
 function byId(id){
@@ -3685,7 +3682,7 @@ function renderData(){
   var goals = [5, 10, 20, 30, 50, 100];
   if (goals.indexOf(s.dailyGoal) < 0) goals.push(s.dailyGoal);
   goals.sort(function(a, b){ return a - b; });
-  $('#app').innerHTML =
+  $('#app').innerHTML = Store.panelHTML() +
     '<div class="panel"><h2>Настройки</h2>' +
       '<div class="grid2"><div><label>Цель дня (карточек) — нужна для ударного режима</label><select id="set_goal">' +
         goals.map(function(g){ return '<option value="' + g + '"' + (g === s.dailyGoal ? ' selected' : '') + '>' + g + '</option>'; }).join('') + '</select></div>' +
@@ -3711,7 +3708,7 @@ function renderData(){
       '<p class="muted small">Системный голос берётся из вашего устройства. Онлайн-режим отправляет озвучиваемое слово на сервис Google Translate и требует интернета. Если звука нет, установите японский голос в настройках системы (язык и речь).</p>' +
     '</div>' +
     '<div class="panel"><h2>Резервная копия</h2>' +
-      '<p class="muted small" style="margin-top:-6px">Весь прогресс (карточки, серия, XP, история) хранится в браузере (localStorage). Делайте экспорт регулярно — так же можно переносить данные между устройствами.</p>' +
+      '<p class="muted small" style="margin-top:-6px">Прогресс всегда сохраняется в браузере, а после входа в аккаунт ещё и в облаке. JSON-копия — на всякий случай: её можно импортировать на любом устройстве.</p>' +
       '<div class="row-f">' +
         '<button class="btn" data-act="export">Экспорт базы (JSON)</button>' +
         '<button class="btn sec" data-act="copyExport">Скопировать JSON</button>' +
@@ -3747,7 +3744,7 @@ function buildInfoPanel(){
   return '<div class="panel"><h2>Версия сборки</h2><p class="small muted">app.js ' + APP_BUILD + ' · data-images.js ' + (typeof DATA_BUILD !== 'undefined' ? DATA_BUILD : 'старый') + ' · фонов в файле: ' + Object.keys(BGI).length + ' · глав с картинкой: ' + GKEY.filter(function(k, c){ return !!gPhoto(c); }).length + ' из ' + GKEY.length + '</p><p class="small muted">Фоны глав грамматики: 5 → ' + ok(4) + ' · 18 → ' + ok(17) + ' · 22 → ' + ok(21) + '. Должно быть: dojo3, torii3, yokai3.</p></div>';
 }
 function exportObj(){
-  return {app: 'jp-srs', version: 2, exported: new Date().toISOString(), cards: state.cards, settings: state.settings, stats: state.stats, path: state.path};
+  return {app: 'jp-srs', version: 3, exported: new Date().toISOString(), cards: state.cards, settings: state.settings, stats: state.stats, path: state.path, gram: state.gram, gp: state.gp};
 }
 function download(name, text, type){
   var blob = new Blob([text], {type: type || 'application/json'});
@@ -3853,7 +3850,10 @@ function importText(text, mode){
     if (extra && extra.stats) state.stats = Object.assign(defStats(), extra.stats);
     if (extra && extra.settings) state.settings = Object.assign(defSettings(), extra.settings);
     if (extra && extra.path) state.path = Object.assign(defPath(), extra.path);
+    if (extra && extra.gram) state.gram = extra.gram;
+    if (extra && extra.gp) state.gp = extra.gp;
     state.vocabVersion = VOCAB_VERSION;
+    state = normState(payload());
     save(); render();
     toast('База заменена. Карточек: ' + norm.length);
     }, 'Заменить');
@@ -3885,6 +3885,9 @@ function importText(text, mode){
     state.path.story = state.path.story || {};
     Object.keys(extra.path.story || {}).forEach(function(k){ state.path.story[k] = Object.assign({}, extra.path.story[k], state.path.story[k] || {}); });
   }
+  if (extra && extra.gp) state.gp = Store.mergeVal(state.gp, extra.gp);
+  if (extra && extra.gram) state.gram = Store.mergeVal(state.gram, extra.gram);
+  state = normState(payload());
   save(); render();
   toast('Добавлено: ' + added + ', обновлено: ' + updated + ', пропущено: ' + skipped);
 }
@@ -4001,6 +4004,11 @@ document.addEventListener('click', function(e){
     case 'saveEdit': saveEdit(); break;
     case 'resetCard': resetCard(); break;
     case 'closeModal': closeModal(); break;
+    case 'cloudLogin': Store.ui('login'); break;
+    case 'cloudSignup': Store.ui('signup'); break;
+    case 'cloudLogout': Store.ui('logout'); break;
+    case 'cloudSync': Store.ui('sync'); break;
+    case 'gotoData': go('data'); break;
     case 'export': doExport(); break;
     case 'copyExport': copyExport(); break;
     case 'importFile': $('#fileJson').value = ''; $('#fileJson').click(); break;
@@ -4127,6 +4135,16 @@ applyLite();
 window.addEventListener('resize', function(){ clearTimeout(gLiteT); gLiteT = setTimeout(function(){ applyLite(true); if (LITE && document.getElementById('gmap')) gpApply(); }, 250); });
 checkStreak();
 save();
+Store.bind({
+  get: payload,
+  apply: function(o){
+    state = normState(o); study = null; quiz = null;
+    if (view === 'study' || view === 'quiz') view = 'home';
+    refreshMini(); render();
+  },
+  busy: function(){ return view === 'study' || view === 'quiz' || !!document.getElementById('gpov') || !!document.getElementById('mstov'); },
+  toast: toast
+});
 go('home');
 if (state.migrated && (state.migrated.added || state.migrated.removed)) setTimeout(function(){ toast('База обновлена по индексу Genki: добавлено ' + state.migrated.added + ', убрано лишних ' + state.migrated.removed); }, 400);
 

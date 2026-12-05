@@ -1,0 +1,19 @@
+{
+  "name": "日本語 SRS — карточки Genki",
+  "short_name": "日本語 SRS",
+  "description": "Карточки и путь по учебнику Genki I–II с интервальным повторением",
+  "lang": "ru",
+  "start_url": "./",
+  "scope": "./",
+  "id": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#1c1450",
+  "theme_color": "#2a2070",
+  "categories": ["education"],
+  "icons": [
+    {"src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+    {"src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ]
+}

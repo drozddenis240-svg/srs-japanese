@@ -1187,3 +1187,12 @@ button,.gopt,.gchip,.gn,[data-act]{touch-action:manipulation}
 .gsat{width:96px}
 .gsat span{min-height:2.4em;display:flex;align-items:flex-start;justify-content:center;text-align:center}
 .gcluster{gap:22px}
+
+/* ===== облако и PWA (Блок 1) ===== */
+.syncchip{display:none;align-items:center;justify-content:center;width:26px;height:26px;margin-left:6px;border-radius:50%;font-size:14px;line-height:1;cursor:pointer;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.3);vertical-align:middle}
+.syncchip.on{display:inline-flex}
+.syncchip.good{background:rgba(70,200,130,.28);border-color:rgba(120,240,170,.7)}
+.syncchip.wait{background:rgba(255,200,90,.26);border-color:rgba(255,210,120,.75)}
+.syncchip.bad{background:rgba(255,100,120,.28);border-color:rgba(255,140,155,.75)}
+#cloudPanel input{width:100%}
+.cloud-msg{min-height:1.2em;margin:10px 0 0}
