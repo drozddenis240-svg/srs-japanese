@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#2a2070">
+<title>日本語 SRS — карточки Genki</title>
+<script>(function(){try{var s=(JSON.parse(localStorage.getItem('jpsrs.v1')||'{}').settings)||{},m=s.lite,e=document.documentElement,mob=matchMedia('(max-width:768px)').matches||matchMedia('(pointer:coarse)').matches;e.classList.toggle('lite',m==='on'||(m!=='off'&&mob));e.classList.toggle('nolite',m==='off');}catch(x){}})();</script>
+<link rel="stylesheet" href="style.css?v=12">
+
+</head>
+<body>
+<header class="top">
+  <div class="top-in">
+    <div class="logo"><i class="hanko">語</i><span style="color:var(--text)">日本語</span><span> SRS</span> <span class="miniflame" id="miniflame" data-act="gotoProgress"></span></div>
+    <nav id="nav">
+      <button data-view="home" data-k="家">Главная</button>
+      <button data-view="path" data-k="道">Лексика</button>
+      <button data-view="gpath" data-k="法">Грамматика</button>
+      <button data-view="progress" data-k="進">Прогресс</button>
+      <button data-view="list" data-k="言">Архив</button>
+      <button data-view="data" data-k="記">Данные</button>
+    </nav>
+  </div>
+</header>
+<main id="app"></main>
+
+<div class="modal" id="modal">
+  <div class="box">
+    <h3>Редактировать карточку</h3>
+    <label>Японский (кандзи/кана)</label><input type="text" id="e_jp">
+    <label>Чтение (хирагана)</label><input type="text" id="e_reading">
+    <label>Перевод</label><input type="text" id="e_meaning">
+    <label>Тег / урок</label><input type="text" id="e_tag" list="taglist">
+    <div class="small muted" id="e_info" style="margin-top:12px"></div>
+    <div class="row-f" style="margin-top:16px">
+      <button class="btn" data-act="saveEdit">Сохранить</button>
+      <button class="btn sec" data-act="resetCard">Сбросить прогресс</button>
+      <button class="btn sec" data-act="closeModal" style="margin-left:auto">Отмена</button>
+    </div>
+  </div>
+</div>
+<div class="modal" id="celebrate"><div class="box cel" id="celBox"></div></div>
+<div class="modal" id="lvlModal"><div class="box" id="lvlBox"></div></div>
+<datalist id="taglist"></datalist>
+<div id="toast"></div>
+<canvas id="confetti"></canvas>
+<input type="file" id="fileJson" accept=".json,application/json,.csv,.txt,.tsv" style="display:none">
+<script src="data-vocab.js?v=12"></script>
+<script src="data-grammar.js?v=12"></script>
+<script src="data-images.js?v=12"></script>
+<script src="data-map.js?v=12"></script>
+<script src="app.js?v=12"></script>
+
+</body>
+</html>
