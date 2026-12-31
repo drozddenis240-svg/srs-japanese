@@ -2,7 +2,8 @@
 'use strict';
 
 /* ============ Константы и встроенная база ============ */
-var APP_BUILD = 'v12';
+var APP_BUILD = 'v20';
+var CR = window.Course || null;   // course.js (необязателен: без него приложение работает по-старому)
 var KEY = 'jpsrs.v1';
 var VOCAB_VERSION = 3;
 var BUILTIN_TAG = /^Genki [12] - (Intro|Lesson \d+)$/;
@@ -105,7 +106,7 @@ function addVocabTo(cards){
   return added;
 }
 function defSettings(){
-  return {reviewTag: '', cramTags: [], dailyGoal: 20, direction: 'jp', autoSpeak: false, sound: true, petals: true, lite: 'auto', newLimit: 0, quizCount: 10, ttsMode: 'auto', openAll: false, vib: true};
+  return {reviewTag: '', cramTags: [], dailyGoal: 20, direction: 'jp', autoSpeak: false, sound: true, petals: true, lite: 'auto', newLimit: 0, quizCount: 10, ttsMode: 'auto', openAll: false, vib: true, calm: false, theme: 'sakura', swipes: true, portion: 20, course: null, smartQuiz: true};
 }
 function defPath(){
   return {cleared: {}, bossWon: 0, bossBest: 0, skipTo: 0, master: {}, masterTry: {}, story: {}, v2: false};
@@ -113,18 +114,41 @@ function defPath(){
 function defStats(){
   return {days: {}, xp: 0, streak: 0, best: 0, lastDay: '', freezes: 1, ach: {}, bestCombo: 0};
 }
+// «Кандзи» (схема v2): done — пройденные уровни, opened — открытые локации, scr — частично стёртые слои, lv — статистика попыток,
+// run — незавершённый уровень, mode — карта/список. Версии v1 (этапы 1–2) и неполные данные достраиваются без потери прогресса.
+function normKj(k){
+  var o = (k && typeof k === 'object' && !Array.isArray(k)) ? k : {};
+  ['done', 'opened', 'scr', 'lv'].forEach(function(f){ if (!o[f] || typeof o[f] !== 'object' || Array.isArray(o[f])) o[f] = {}; });
+  Object.keys(o.done).forEach(function(key){
+    var d = o.done[key];
+    if (!d || typeof d !== 'object') o.done[key] = {ts: 0, best: 100, stars: 1, n: 1};      // старый формат «просто отмечено»
+    else { if (typeof d.best !== 'number') d.best = 100; if (typeof d.stars !== 'number') d.stars = 1; }
+  });
+  Object.keys(o.scr).forEach(function(id){ var s = o.scr[id]; if (!s || typeof s.m !== 'string' || typeof s.p !== 'number' || o.opened[id]) delete o.scr[id]; });
+  if (o.run && (typeof o.run !== 'object' || typeof o.run.key !== 'string' || !Array.isArray(o.run.res))) delete o.run;
+  if (o.mode !== 'list' && o.mode !== 'map') delete o.mode;
+  o.v = 2;
+  return o;
+}
 function normState(o){
   if (!o || typeof o !== 'object' || !Array.isArray(o.cards)) o = {cards: vocabCards(), vocabVersion: VOCAB_VERSION};
   o.gram = (o.gram && typeof o.gram === 'object' && !Array.isArray(o.gram)) ? o.gram : {};
   if (!o.gram.done || typeof o.gram.done !== 'object') o.gram.done = {};
   o.gp = (o.gp && typeof o.gp === 'object' && !Array.isArray(o.gp)) ? o.gp : {done: {}, furi: 1};
   if (!o.gp.done || typeof o.gp.done !== 'object') o.gp.done = {};
+  // «Кандзи»: {done: {ключ уровня: {ts, best, stars, n}}}. Старые сохранения без kj получают пустой.
+  o.kj = normKj(o.kj);
   o.settings = Object.assign(defSettings(), o.settings || {});
+  // «следовать курсу»: у тех, кто уже учил слова, поведение не меняем (off); у новых пользователей — мягкий режим
+  if (o.settings.course == null) o.settings.course = o.cards.some(function(c){ return c && c.last; }) ? 'off' : 'soft';
   o.stats = Object.assign(defStats(), o.stats || {});
   if (!o.stats.days) o.stats.days = {};
   if (!o.stats.ach) o.stats.ach = {};
   o.path = Object.assign(defPath(), o.path || {});
   if (!o.path.cleared) o.path.cleared = {};
+  // «надгробия» удалённых карточек (чтобы синхронизация не воскрешала удалённое); хранятся 120 дней
+  if (!o.del || typeof o.del !== 'object' || Array.isArray(o.del)) o.del = {};
+  var delLim = Date.now() - 120 * DAY; Object.keys(o.del).forEach(function(k){ if (!(o.del[k] > delLim)) delete o.del[k]; });
   o.migrated = null;
   if (o.vocabVersion !== VOCAB_VERSION){
     o.migrated = migrateVocab(o);
@@ -140,11 +164,13 @@ function normState(o){
 }
 function load(){ return normState(Store.readLocal()); }
 var state = load();
+if (Store.wasCorrupt && Store.wasCorrupt()) setTimeout(function(){ toast('Сохранённые данные были повреждены: копия лежит в браузере под ключом jpsrs.v1_corrupt'); }, 1500);
 var LITE = false, gLiteT = 0, MAPCV = true;
 function payload(){
-  return {cards: state.cards, settings: state.settings, stats: state.stats, path: state.path, gram: state.gram, gp: state.gp, vocabVersion: state.vocabVersion};
+  return {cards: state.cards, del: state.del, settings: state.settings, stats: state.stats, path: state.path, gram: state.gram, gp: state.gp, kj: state.kj, vocabVersion: state.vocabVersion};
 }
 function save(){
+  _cpC = null;
   if (!Store.save(payload())) toast('Не удалось сохранить: хранилище браузера недоступно');
 }
 
@@ -175,15 +201,10 @@ function checkStreak(){
   if (!st.lastDay || !st.streak) return;
   var gap = dayNum(t) - dayNum(st.lastDay) - 1;
   if (gap <= 0) return;
-  if (st.freezes >= gap){
-    st.freezes -= gap;
-    st.lastDay = addDays(t, -1);
-    save();
-    toast('❄ Заморозка серии использована: ' + gap + ' дн. Серия сохранена!');
-  } else {
-    st.streak = 0;
-    save();
-  }
+  // Без наказаний: пропущенные дни ничего не обнуляют. «Серия» — это дни практики, она просто ждёт возвращения.
+  st.lastDay = addDays(t, -1);
+  st.back = {day: t, gap: gap};
+  save();
 }
 function completeGoal(tk){
   var st = state.stats;
@@ -487,10 +508,11 @@ function speakOnline(text, onFail){
   } catch (e) { if (onFail) onFail(); }
 }
 // режимы: auto — системный голос, при неудаче онлайн; system — только системный; online — только онлайн
-function speak(text, keep){
+function speak(text, keep, noWord){
   text = String(text || '').trim();
   if (!text) return;
   if (!keep) gListenStop(); // любая новая озвучка сначала гасит прежнюю (и цепочки историй)
+  if (!noWord){ var wu = gWordUrl(text); if (wu){ gSpeakClip(wu, text, 1, null, null, function(){ speak(text, true, true); }); return; } }
   var mode = state.settings.ttsMode || 'auto';
   if (mode === 'online'){ speakOnline(text, ttsFailMsg); return; }
   if (!hasSynth()){
@@ -579,6 +601,19 @@ function tagMatch(c, t){
   if (t.ids) return !!t.ids[c.id];
   return Array.isArray(t) ? t.indexOf(c.tag) >= 0 : c.tag === t;
 }
+var _cpC = null, _cpBusy = false;
+/* сколько уроков «освоено»: глава грамматики пройдена (босс/обобщение) или глава пути лексики пройдена */
+function courseProgress(){
+  if (_cpC !== null) return _cpC;
+  if (_cpBusy) return 0;
+  _cpBusy = true;
+  var g = 0, l = 0, gd = (state.gp && state.gp.done) || {}, c;
+  for (c = 0; c < 23; c++) if (gd[c + '-b']) g = c + 1;
+  try { var ch = pathInfo().chapters; for (c = 0; c < ch.length; c++) if (ch[c].all) l = c + 1; } catch (e) {}
+  _cpBusy = false;
+  return (_cpC = Math.max(g, l));
+}
+function courseMode(){ return CR ? (state.settings.course || 'off') : 'off'; }
 function dueList(tag){
   var now = Date.now(), idx = {};
   state.cards.forEach(function(c, i){ idx[c.id] = i; });
@@ -591,13 +626,15 @@ function dueList(tag){
     if (na) return idx[a.id] - idx[b.id];
     return a.nextReview - b.nextReview;
   });
+  var cm = courseMode();
+  if (cm !== 'off') return CR.order(list, {limit: CR.limit(courseProgress(), cm), newLeft: newLeft()});
   var left = newLeft();
   if (left === Infinity) return list;
   return list.filter(function(c){ if (!isNew(c)) return true; if (left > 0){ left--; return true; } return false; });
 }
 
 /* ============ Учёт ответов ============ */
-function newSess(){ return {answered: 0, ok: 0, xp: 0, combo: 0, best: 0, start: Date.now()}; }
+function newSess(){ return {answered: 0, ok: 0, xp: 0, combo: 0, best: 0, start: Date.now(), missed: []}; }
 var XPG = [2, 5, 10, 12];
 function xpFor(mode, g, wasNew){
   if (mode === 2) return g > 0 ? 8 : 1;
@@ -645,7 +682,7 @@ function afterRecord(res, good){
 function celebrateGoal(){
   var st = state.stats, d = peekDay(todayKey());
   sfx('goal'); confetti(170);
-  var extra = (st.streak % 7 === 0 && st.freezes <= 3) ? '<p class="small" style="color:var(--easy)">❄ За 7 дней подряд вы получили заморозку серии!</p>' : '';
+  var extra = (st.streak % 7 === 0 && st.freezes <= 3) ? '<p class="small" style="color:var(--easy)">🔥 Уже ' + st.streak + ' дней практики — отличный ритм!</p>' : '';
   $('#celBox').innerHTML =
     '<div class="big">🎯</div><h2>Цель дня выполнена!</h2>' +
     '<div class="st">🔥 ' + st.streak + ' ' + plural(st.streak, 'день', 'дня', 'дней') + ' подряд</div>' +
@@ -684,6 +721,20 @@ function gtk(s){ return s.split(' ').map(function(t){ return t.split(':'); }); }
 function ghira(x){ return x.replace(/[\u30A1-\u30F6]/g, function(c){ return String.fromCharCode(c.charCodeAt(0) - 0x60); }); }
 function grb(t){ return (t[1] && gpS().furi && !gnf) ? '<ruby>' + t[0] + '<rt>' + ghira(t[1]) + '</rt></ruby>' : t[0]; }
 function gsent(s){ return gtk(s).map(grb).join(''); }
+/* метаданные слов (data-vocab-meta.js): бейдж части речи и пример на обороте карточки */
+function vmeta(c){ return (window.VOCAB_META && c && VOCAB_META[c.jp + '|' + c.reading]) || null; }
+function posCls(p){ return /^гл/.test(p) ? 'v' : (/прил/.test(p) ? 'a' : (/^сущ|^мест/.test(p) ? 'n' : 'o')); }
+function vsent(s){ try { return gsent(s); } catch (e) { return esc(s.split(' ').map(function(t){ return t.split(':')[0]; }).join('')); } }
+function vexReveal(){   // липкая панель оценок не должна закрывать пример: при необходимости чуть прокручиваем
+  var v = document.querySelector('.vex'), bar = document.querySelector('.actions'); if (!v || !bar) return;
+  var d = v.getBoundingClientRect().bottom - bar.getBoundingClientRect().top + 12;
+  if (d > 0) window.scrollBy({top: d, behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth'});
+}
+function vmetaHTML(c){
+  var m = vmeta(c); if (!m) return '';
+  return (m.pos ? '<div class="posrow"><span class="pos pos-' + posCls(m.pos) + '">' + esc(m.pos) + '</span></div>' : '') +
+    (m.exJp ? '<div class="vex"><div class="vex-jp">' + vsent(m.exJp) + '</div>' + (m.exRu ? '<div class="vex-ru">' + esc(m.exRu) + '</div>' : '') + '</div>' : '');
+}
 var GCW = 1250, GCH = 580;
 
 var GORD = [10, 7, 2, 19, 4, 5, 6, 11, 8, 12, 13, 14, 15, 23, 16, 17, 0, 9, 18, 1, 3, 20, 22];
@@ -1357,8 +1408,8 @@ function gpMenu(){
 function gpStoryRead(){
   var ST = GSTORIES[gq.c], t = GT[gq.c], vs = ST.s.map(function(x){ return [0, 0, x[0], x[1], x[2], x[3]]; });
   var cs = gCastPick(gq.c + '-s'); gq.cast = cs; gq.spk = vs.map(function(_, i){ return cs[GSEQ[i % GSEQ.length] % cs.length]; });
-  gpBox('<button class="gpx" data-act="gpClose" aria-label="Закрыть">✕</button><div class="gpban">' + t[1] + ' Глава ' + (gq.c + 1) + ' · ' + esc(t[0]) + '</div><h2>📖 ' + esc(ST.t) + '</h2>' + gCastRow(cs) + ST.s.map(function(x, i){ var cm = gq.spk[i]; return '<div class="gsline"><div class="gspk sm" style="--c:' + cm.c + '"><b>' + cm.em + '</b></div><div><p class="gjp">' + gsent(x[0]) + '</p><p class="muted">' + esc(x[1]) + '</p></div></div>'; }).join('') + '<div class="gcluster"><button class="gmain" data-act="gpListen"><i>🎧</i><span>Слушать и отвечать</span></button><div class="gsats"><button class="gsat" id="gread"><i>🔊</i><span>Озвучить</span></button></div></div>');
-  $('#gread').onclick = function(){ gListenStop(); gStoryPlay(vs); };
+  gpBox('<button class="gpx" data-act="gpClose" aria-label="Закрыть">✕</button><div class="gpban">' + t[1] + ' Глава ' + (gq.c + 1) + ' · ' + esc(t[0]) + '</div><h2>📖 ' + esc(ST.t) + '</h2>' + gCastRow(cs) + ST.s.map(function(x, i){ var cm = gq.spk[i]; return '<div class="gsline"><div class="gspk sm" style="--c:' + cm.c + '"><b>' + cm.em + '</b></div><div><p class="gjp">' + gsentM(x[0]) + '</p><p class="muted">' + esc(x[1]) + '</p></div></div>'; }).join('') + '<div class="gcluster"><button class="gmain" data-act="gpListen"><i>🎧</i><span>Слушать и отвечать</span></button><div class="gsats"><button class="gsat" id="gread"><i>🔊</i><span>Озвучить</span></button></div></div>');
+  $('#gread').onclick = function(){ gListenStop(); gStoryPlay(vs, 0, Array.prototype.slice.call(document.querySelectorAll('.gsline .gjp'))); };
 }
 function gpTheory(){
   var r = GR[gq.c][gq.n.r], t = GT[gq.c];
@@ -1366,12 +1417,16 @@ function gpTheory(){
 }
 function gpEx(){
   var r = GR[gq.c][gq.n.r];
-  gpBox('<button class="gpx" data-act="gpClose">✕</button><h2>Примеры</h2>' + gvar(r).map(function(v){ return '<p class="gjp">' + gtk(v[2]).map(function(t, i){ return i === v[4] ? '<mark>' + grb(t) + '</mark>' : grb(t); }).join('') + '</p><p class="muted">' + esc(v[3]) + '</p>'; }).join('') + '<div class="gcluster"><button class="gmain" data-act="gpGo"><i>✍</i><span>К практике</span></button><div class="gsats"><button class="gsat" data-act="gpSay"><i>🔊</i><span>Послушать</span></button></div></div>');
+  gpBox('<button class="gpx" data-act="gpClose">✕</button><h2>Примеры</h2>' + gvar(r).map(function(v){ return '<div class="gsline"><div><p class="gjp">' + gsentM(v[2], {mark: v[4]}) + '</p><p class="muted">' + esc(v[3]) + '</p></div></div>'; }).join('') + '<div class="gcluster"><button class="gmain" data-act="gpGo"><i>✍</i><span>К практике</span></button><div class="gsats"><button class="gsat" data-act="gpSay"><i>🔊</i><span>Послушать</span></button></div></div>');
 }
 function gpPractice(){
   var rs = GR[gq.c], Q = [], f = gsh([gqTr, gqGap, gqBuild, gqErr, gqLis]);
   if (gq.boss){ for (var k = 0; k < 8; k++) Q.push({f: f[k % 5], r: gsh(gvar(rs[k % rs.length]))[0], k: gq.c + '-' + (k % rs.length), lv: k < 3 ? 1 : (k < 6 ? 2 : 3)}); }
   else { var vs = gsh(gvar(rs[gq.n.r])), k2 = gq.c + '-' + gq.n.r; Q = [{f: gqTr, lv: 1}, {f: gqGap, lv: 1, e: 1}, {f: gqGap, lv: 2}, {f: gqBuild, lv: 2}, {f: gqErr, lv: 3}, {f: gqLis, lv: 3}, {f: gqBuild, lv: 3, nf: 1}].map(function(x, i){ x.r = vs[i % vs.length]; x.k = k2; return x; }); }
+  if (CR && gq.c > 0){
+    var rv = CR.pickReviewRule(GR, state.gp, gq.c);
+    if (rv){ var vsr = gsh(gvar(GR[rv.c][rv.r])); Q.splice(Math.min(Q.length, gq.boss ? 4 : 3), 0, {f: gqGap, lv: 2, r: vsr[0], k: rv.c + '-' + rv.r, rv: rv.c + 1}); }
+  }
   gq.qs = Q; gq.i = 0; gpNext();
 }
 function gpNext(){
@@ -1379,6 +1434,7 @@ function gpNext(){
   var x = gq.qs[gq.i++]; gHintTxt = ''; if (gq.i > 1) sfx('page'); if (!gq.t0) gq.t0 = Date.now(); gnf = !!x.nf || x.lv === 3;
   gpBox('<div class="gqbar"><button class="gpx" data-act="gpClose" aria-label="Закрыть">✕</button><div class="gqprog"><i style="width:' + ((gq.i - 1) / gq.qs.length * 100) + '%"></i></div><span class="gqhp">' + '❤'.repeat(gq.hp) + '</span><span class="gqcb' + (gq.combo > 1 ? ' on' : '') + '">🔥 ' + gq.combo + '</span></div><div class="gqlv">' + (gq.listen ? ['', '🎧 слушаем по предложениям', '🎧 слушаем текст и отвечаем', '🎧 диктант'] : ['', 'лёгкое', 'среднее', 'сложное'])[x.lv] + '</div><div id="gq" class="gqin"></div>');
   x.f(x.r, function(good){
+    if (CR && x.k) CR.noteGrammar(state.gp, x.k, good);
     gq.combo = good ? gq.combo + 1 : 0; gq.best = Math.max(gq.best || 0, gq.combo);
     if (good){ gq.ok++; sfx('ok'); } else { gq.hp--; gq.bad[x.k] = 1; sfx('bad'); }
     var hpE = document.querySelector('.gqhp'), cbE = document.querySelector('.gqcb'), pgE = document.querySelector('.gqprog i');
@@ -1388,6 +1444,7 @@ function gpNext(){
     $('#gfb').innerHTML = '<div class="gfb ' + (good ? 'g' : 'b') + '">' + (good ? '✓ Верно!' : '✗ Неверно') + '<p class="gjp">' + gsent(x.r[2]) + '</p><small>' + esc(x.r[3]) + '</small></div><button class="btn fire big" id="gnx">Дальше →</button>';
     $('#gnx').onclick = gpNext;
   }, x.e);
+  if (x.rv){ var _ge = document.getElementById('gq'); if (_ge) _ge.insertAdjacentHTML('afterbegin', '<div class="rvtag">↩ Повторение · глава ' + x.rv + '</div>'); }
   var _bx = document.querySelector('#gpov .gpbox'); if (_bx && gHintTxt){ _bx.insertAdjacentHTML('beforeend', gHelpBtn(gHintTxt)); } gHintTxt = '';
 }
 function gFireworks(box, n){
@@ -1490,11 +1547,128 @@ function gSpOf(r){
 function gSpkHTML(cm){ return '<div class="gspk" style="--c:' + cm.c + '"><b>' + cm.em + '</b><span>' + cm.n + '</span></div>'; }
 function gCastRow(cs){ return '<div class="gcastrow">' + cs.map(function(c){ return '<div class="gspk sm" data-cm="' + c.id + '" style="--c:' + c.c + '"><b>' + c.em + '</b><span>' + c.n + '</span></div>'; }).join('') + '</div>'; }
 function gCastLight(id){ document.querySelectorAll('.gcastrow .gspk').forEach(function(e){ e.classList.toggle('on', e.dataset.cm === id); }); }
-function speakWait(text, rate, done, sp){
-  text = String(text || '').trim(); var finished = false, tm, gen = gGen, seq = ++gSeq, cfg = castCfg(sp);
+// ---- слоги (моры): текст разбивается на моры, и при чтении каждая мора на миг приподнимается ----
+var GSMALL_RX = /[ゃゅょぁぃぅぇぉゎャュョァィゥェォヮ]/, GKANA_RX = /[\u3041-\u3096\u30A1-\u30FA\u30FC]/;
+function gMoraSplit(str){ var out = [], i, ch; for (i = 0; i < str.length; i++){ ch = str.charAt(i); if (out.length && GSMALL_RX.test(ch)) out[out.length - 1] += ch; else out.push(ch); } return out; }
+function gMoraList(rd){ return gMoraSplit(String(rd || '').split('').filter(function(c){ return GKANA_RX.test(c); }).join('')); }
+// как gsent(), но каждая мора в своём <span class="mo" data-m="№">; кандзи без фуриганы и пропуск получают data-m/data-n
+function gsentM(s, opt){
+  opt = opt || {}; var mi = 0, furi = gpS().furi && !gnf;
+  function mo(m){ return '<span class="mo" data-m="' + (mi++) + '">' + m + '</span>'; }
+  return gtk(s).map(function(t, ti){
+    var out = '', base = t[0], rd = t[1] ? ghira(t[1]) : '', ms, st, n, run = '', k, c;
+    if (opt.blank === ti){ n = gMoraList(rd || base).length; st = mi; mi += n; out = '<u class="gblank gt" data-m="' + st + '" data-n="' + n + '">　　</u>'; }
+    else if (rd){
+      ms = gMoraList(rd); st = mi; n = ms.length;
+      if (furi) out = '<ruby class="gt" data-m="' + st + '" data-n="' + n + '"><span class="mb">' + base + '</span><rt>' + ms.map(function(m){ return mo(m); }).join('') + '</rt></ruby>';
+      else { mi += n; out = '<span class="gt mb" data-m="' + st + '" data-n="' + n + '">' + base + '</span>'; }
+    } else {
+      for (k = 0; k < base.length; k++){
+        c = base.charAt(k);
+        if (GKANA_RX.test(c)) run += c; else { if (run){ out += gMoraSplit(run).map(function(m){ return mo(m); }).join(''); run = ''; } out += c; }
+      }
+      if (run) out += gMoraSplit(run).map(function(m){ return mo(m); }).join('');
+    }
+    return opt.mark === ti ? '<mark>' + out + '</mark>' : out;
+  }).join('');
+}
+var gMoraCur = null, gMoraDb = null;
+(function(){ try { fetch('audio/moras.json', {cache: 'no-cache'}).then(function(r){ return r.ok ? r.json() : null; }).then(function(j){ if (j && j.m) gMoraDb = j; }).catch(function(){}); } catch (e) {} })();
+function gMoraTiming(url){
+  var f = String(url || '').split('/').pop(), s = gMoraDb && gMoraDb.m[f]; if (!s) return null;
+  var p = s.split('|'); return {t0: (+p[0]) / 100, d: (p[1] || '').split(',').map(function(x){ return (+x) / 100; })};
+}
+// подготовить строку к подсветке: какие элементы «поднимаются» для каждой моры; сработает в ближайшем speakWait()
+function gMoraBind(el){
+  var nodes = el ? el.querySelectorAll('[data-m]') : [], L = [], n = 0, i, k, nd, m, c, tgt;
+  for (i = 0; i < nodes.length; i++){
+    nd = nodes[i]; m = +nd.getAttribute('data-m');
+    if (nd.classList.contains('mo')){ (L[m] = L[m] || []).push(nd); if (m + 1 > n) n = m + 1; }
+    else { c = +nd.getAttribute('data-n') || 1; tgt = nd.querySelector ? (nd.querySelector('.mb') || nd) : nd; for (k = 0; k < c; k++) (L[m + k] = L[m + k] || []).push(tgt); if (m + c > n) n = m + c; }
+  }
+  gMoraCur = n ? {el: el, L: L, n: n, cur: -1} : null;
+  return gMoraCur;
+}
+function gMoraSet(mt, m){
+  if (!mt || m === mt.cur) return; var i, l;
+  l = mt.cur >= 0 && mt.L[mt.cur]; if (l) for (i = 0; i < l.length; i++) l[i].classList.remove('on');
+  mt.cur = m; l = m >= 0 && mt.L[m]; if (l) for (i = 0; i < l.length; i++) l[i].classList.add('on');
+}
+// моменты начала мор: из moras.json (точно) или поровну по длине записи (запасной вариант)
+function gMoraStarts(mt, timing, dur){
+  var n = mt.n, st = [], i, acc, len, tot, t0;
+  if (timing && timing.d.length){
+    len = timing.d.length; acc = timing.t0; for (i = 0; i < len; i++){ st.push(acc); acc += timing.d[i]; } st.push(acc);
+    if (len === n) return st;
+    tot = acc - timing.t0; st = []; for (i = 0; i <= n; i++) st.push(timing.t0 + tot * i / n); return st;
+  }
+  t0 = 0.1; tot = Math.max(0.3, (isFinite(dur) && dur ? dur : n * 0.14) - 0.25);
+  for (i = 0; i <= n; i++) st.push(t0 + tot * i / n); return st;
+}
+function gMoraAt(starts, n, t){
+  if (t < starts[0] || t >= starts[n]) return -1;
+  var lo = 0, hi = n - 1, mid; while (lo < hi){ mid = (lo + hi + 1) >> 1; if (t >= starts[mid]) lo = mid; else hi = mid - 1; } return lo;
+}
+// цикл подсветки: getT() — текущее время записи в секундах; живём, пока alive() истина
+function gMoraLoop(mt, starts, getT, alive, rate){
+  var raf = 0, stopped = false;
+  mt.el.style.setProperty('--mo-t', Math.max(0.08, Math.min(0.3, 0.14 / (rate || 1))).toFixed(2) + 's');
+  (function f(){ if (stopped) return; if (!alive()){ gMoraSet(mt, -1); return; } gMoraSet(mt, gMoraAt(starts, mt.n, getT())); raf = requestAnimationFrame(f); })();
+  return function(){ stopped = true; cancelAnimationFrame(raf); gMoraSet(mt, -1); };
+}
+// ---- озвучка предложений файлами VOICEVOX (audio/sentences.json + audio/s/*.mp3); нет файла или сети — голос браузера ----
+var gClipIdx = null, gWordIdx = null, gClipEl = null, gClipBad = {};
+(function(){ try { fetch('audio/words.json', {cache: 'no-cache'}).then(function(r){ return r.ok ? r.json() : null; }).then(function(j){ if (j && j.h && j.v === 2) gWordIdx = j; }).catch(function(){}); } catch (e) {} })();
+(function(){ try { fetch('audio/sentences.json', {cache: 'no-cache'}).then(function(r){ return r.ok ? r.json() : null; }).then(function(j){ if (j && j.h) gClipIdx = j; }).catch(function(){}); } catch (e) {} })();
+function gClipUrl(text, sp){
+  if (!gClipIdx || !text) return '';
+  var m = (sp && typeof sp === 'object') ? sp : (typeof sp === 'number' ? CAST[sp % CAST.length] : CAST[gHash(text) % CAST.length]);
+  var f = gClipIdx.h[gHash(text) + '.' + m.id], u = f ? 'audio/s/' + f : '';
+  return u && !gClipBad[u] ? u : '';
+}
+function gWordUrl(text, who){
+  if (!gWordIdx || !text) return '';
+  var f = gWordIdx.h[text + (who && who !== 'yuki' ? '|' + who : '')], u = f ? 'audio/w/' + f : '';
+  return u && !gClipBad[u] ? u : '';
+}
+// несколько предложений подряд (каждое — своим клипом VOICEVOX, при отсутствии клипа — голосом браузера)
+function gSaySeq(items, rate){
+  gListenStop(); var gen = gGen;
+  (function next(i){
+    if (gen !== gGen || i >= items.length) return;
+    var it = items[i]; if (it.el){ gLineLit(it.el, true); gMoraBind(it.el); }
+    speakWait(it.text, rate || 1, function(){ if (it.el) gLineLit(it.el, false); if (gen !== gGen) return; setTimeout(function(){ next(i + 1); }, 350); }, it.sp);
+  })(0);
+}
+var GSAY_NAMES = {'ゆき': 'yuki', 'けん': 'ken', 'おじいさん': 'jiji'};
+function gClipStop(){ if (gClipEl){ gClipEl.onended = gClipEl.onerror = gClipEl.onplaying = null; try { gClipEl.pause(); } catch (e) {} } }
+function gSpeakClip(url, text, rate, done, sp, onBad, mt){
+  var finished = false, started = false, mstop = null, tm, gen = gGen, seq = ++gSeq, a = gClipEl || (gClipEl = new Audio()), r = Math.max(0.5, Math.min(2, rate || 1));
+  function off(){ clearTimeout(tm); a.onended = a.onerror = a.onplaying = null; if (mstop){ mstop(); mstop = null; } }
+  function fin(){ if (finished) return; finished = true; off(); if (gen !== gGen || seq !== gSeq) return; if (done) done(); }
+  function bad(){ if (finished) return; finished = true; off(); if (gen !== gGen || seq !== gSeq) return; try { a.pause(); } catch (e) {} gClipBad[url] = 1; gMoraCur = mt || null; if (onBad) onBad(); else speakWait(text, rate, done, sp, 1); }
+  gSpk = {cancel: function(){ finished = true; off(); try { a.pause(); } catch (e) {} }};
+  a.onended = fin; a.onerror = bad;
+  a.onplaying = function(){
+    started = true; clearTimeout(tm); tm = setTimeout(fin, ((isFinite(a.duration) ? a.duration : 15) / r + 3) * 1000);
+    if (mt && !mstop) mstop = gMoraLoop(mt, gMoraStarts(mt, gMoraTiming(url), a.duration), function(){ return a.currentTime; }, function(){ return !finished && gen === gGen && seq === gSeq; }, r);
+  };
+  tm = setTimeout(function(){ if (!started) bad(); }, 7000);
+  try {
+    if (window.speechSynthesis) window.speechSynthesis.cancel();
+    a.src = url; a.defaultPlaybackRate = r; a.playbackRate = r; a.preservesPitch = true; a.webkitPreservesPitch = true; a.mozPreservesPitch = true;
+    var pr = a.play(); if (pr && pr.catch) pr.catch(function(e){ if (!(e && e.name === 'AbortError')) bad(); });
+  } catch (e) { bad(); }
+  return gSpk;
+}
+function speakWait(text, rate, done, sp, noClip){
+  text = String(text || '').trim(); gClipStop();
+  var mt = gMoraCur; gMoraCur = null;                // строка, подготовленная gMoraBind() для этой реплики
+  if (!noClip){ var clipUrl = gClipUrl(text, sp); if (clipUrl) return gSpeakClip(clipUrl, text, rate, done, sp, undefined, mt); }
+  var finished = false, tm, gen = gGen, seq = ++gSeq, cfg = castCfg(sp), mstop = null;
   // done вызывается, только если это всё ещё последняя озвучка и никто не нажал «стоп»
   var started = false, poll = 0;
-  function fin(){ if (finished) return; finished = true; clearTimeout(tm); clearInterval(poll); if (gen !== gGen || seq !== gSeq) return; if (done) done(); }
+  function fin(){ if (finished) return; finished = true; clearTimeout(tm); clearInterval(poll); if (mstop){ mstop(); mstop = null; } if (gen !== gGen || seq !== gSeq) return; if (done) done(); }
   tm = setTimeout(fin, Math.max(2500, text.length * 330 / (rate || 1)) + 2500);
   // страховка: часть браузеров не присылает onend — тогда по состоянию синтезатора понимаем, что фраза закончилась
   poll = setInterval(function(){
@@ -1505,11 +1679,11 @@ function speakWait(text, rate, done, sp){
   try {
     if (synth){
       var u = new SpeechSynthesisUtterance(text); u.lang = 'ja-JP'; u.rate = (rate || 0.9) * cfg.r; u.pitch = cfg.p; if (cfg.v) u.voice = cfg.v;
-      u.onstart = function(){ started = true; }; u.onend = fin; u.onerror = fin; ttsUtt = u; window.speechSynthesis.cancel();
+      u.onstart = function(){ started = true; if (mt && !mstop){ var est = Math.max(0.5, mt.n * 0.14 / (u.rate || 1)), stt = [], q; for (q = 0; q <= mt.n; q++) stt.push(est * q / mt.n); var t0 = performance.now(); mstop = gMoraLoop(mt, stt, function(){ return (performance.now() - t0) / 1000; }, function(){ return !finished; }, u.rate); } }; u.onend = fin; u.onerror = fin; ttsUtt = u; window.speechSynthesis.cancel();
       setTimeout(function(){ if (gen !== gGen || seq !== gSeq){ finished = true; clearTimeout(tm); return; } try { window.speechSynthesis.resume(); window.speechSynthesis.speak(u); } catch (e) { fin(); } }, 60);
     } else { speak(text, true); seq = gSeq; }
   } catch (e) { fin(); }
-  gSpk = {cancel: function(){ finished = true; clearTimeout(tm); try { window.speechSynthesis && window.speechSynthesis.cancel(); } catch (e) {} }};
+  gSpk = {cancel: function(){ finished = true; clearTimeout(tm); if (mstop){ mstop(); mstop = null; } try { window.speechSynthesis && window.speechSynthesis.cancel(); } catch (e) {} }};
   return gSpk;
 }
 // советы вместо длинных пояснений
@@ -1533,17 +1707,20 @@ function gListenStop(){
   try { gCastLight(''); } catch (e) {}
 }
 // любое нажатие (пропуск, ответ, закрыть, вкладка) сразу гасит озвучку ДО того, как обработчик запустит новую
-document.addEventListener('click', function(e){ var t = e.target; if (t && t.closest && t.closest('[data-keepaudio]')) return; gListenStop(); }, true);
+document.addEventListener('click', function(e){ var t = e.target; if (t && t.closest){ var sb = t.closest('[data-say]'); if (sb){ e.preventDefault(); e.stopPropagation(); speak(sb.getAttribute('data-say')); return; } if (t.closest('[data-keepaudio]')) return; } gListenStop(); }, true);
 document.addEventListener('keydown', function(e){ if (e.key === 'Escape') gListenStop(); }, true);
 document.addEventListener('visibilitychange', function(){ if (document.hidden) gListenStop(); });
 window.addEventListener('pagehide', function(){ gListenStop(); });
 function gjpPlain(r){ return gtk(r[2]).map(function(t){ return t[0]; }).join(''); }
-function gStoryPlay(vs, off){
+function gLineLit(el, on){ var ln = el && el.closest ? (el.closest('.gsline') || el) : null; if (ln) ln.classList.toggle('reading', !!on); }
+function gStoryPlay(vs, off, els){
   off = off || 0; var st = {stop: false}, gen = gGen; if (gq) gq.story = st;
   (function next(i){
-    if (st.stop || gen !== gGen || i >= vs.length){ gCastLight(''); var w = document.querySelector('.glis-wave'); if (w && !(st.stop || gen !== gGen)) w.classList.add('off'); return; }
+    if (st.stop || gen !== gGen || i >= vs.length){ (els || []).forEach(function(e){ gLineLit(e, false); }); gCastLight(''); var w = document.querySelector('.glis-wave'); if (w && !(st.stop || gen !== gGen)) w.classList.add('off'); return; }
     var cm = (gq && gq.spk && gq.spk[off + i]) || CAST[(off + i) % 2]; gCastLight(cm.id);
-    speakWait(gjpPlain(vs[i]), 0.95, function(){ if (st.stop || gen !== gGen) return; setTimeout(function(){ next(i + 1); }, 650); }, cm);
+    var el = els && els[i];
+    if (el){ gLineLit(el, true); gMoraBind(el); try { (el.closest('.gsline') || el).scrollIntoView({block: 'nearest', behavior: 'smooth'}); } catch (e) {} }
+    speakWait(gjpPlain(vs[i]), 1.0, function(){ gLineLit(el, false); if (st.stop || gen !== gGen) return; setTimeout(function(){ next(i + 1); }, 650); }, cm);
   })(0);
 }
 function gWave(cm){ return (cm ? gSpkHTML(cm) : '') + '<div class="glis-wave"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>'; }
@@ -1553,36 +1730,39 @@ function gqListenTr(r, fin, i, n){
   var sp = gSpOf(r);
   gChoice(gWave(sp) + '<p>Что вы услышали?</p><div class="gicos">' + gIco('gsp', '🔊', 'Ещё раз', 1) + gIco('gsl', '🐢', 'Медленно') + '</div>', r[3], gWrongRu(r[3]), fin);
   $('#gsp').onclick = function(){ gListenStop(); speakWait(gjpPlain(r), 1.0, null, sp); };
-  $('#gsl').onclick = function(){ gListenStop(); speakWait(gjpPlain(r), 0.6, null, sp); };
-  gListenStop(); speakWait(gjpPlain(r), 0.8, null, sp);
+  $('#gsl').onclick = function(){ gListenStop(); speakWait(gjpPlain(r), 0.75, null, sp); };
+  gListenStop(); speakWait(gjpPlain(r), 1.0, null, sp);
 }
 function gqStoryGap(r, fin){
   var T = gtk(r[2]), g = r[4], idx = Math.max(0, gq.vs.indexOf(r)), from = Math.max(0, idx - 1);
-  gChoice(gCastRow(gq.cast) + gWave() + '<p>Слушайте и вставьте пропущенное:</p><p class="gjp">' + T.map(function(t, i){ return i === g ? '<u class="gblank">　　</u>' : grb(t); }).join('') + '</p>' + gHint(r[3]) + '<div class="gicos">' + gIco('gsp', '🔊', 'Ещё раз', 1) + gIco('gsa', '▶', 'Весь текст') + '</div>', T[g][0], r[5].split(' ').slice(0, 3), fin);
-  var part = function(){ gListenStop(); gStoryPlay(gq.vs.slice(from, idx + 1), from); };
-  $('#gsp').onclick = part; $('#gsa').onclick = function(){ gListenStop(); gStoryPlay(gq.vs, 0); };
+  // читается предыдущая строка и текущая — показываем обе (в текущей пропуск), слоги подсвечиваются по мере чтения
+  var ctx = gq.vs.slice(from, idx).map(function(c){ return '<p class="gjp gctx">' + gsentM(c[2]) + '</p>'; }).join('');
+  gChoice(gCastRow(gq.cast) + gWave() + '<p>Слушайте и вставьте пропущенное:</p>' + ctx + '<p class="gjp gcur">' + gsentM(r[2], {blank: g}) + '</p>' + gHint(r[3]) + '<div class="gicos">' + gIco('gsp', '🔊', 'Ещё раз', 1) + '</div>', T[g][0], r[5].split(' ').slice(0, 3), fin);
+  var part = function(){ gListenStop(); gStoryPlay(gq.vs.slice(from, idx + 1), from, Array.prototype.slice.call(document.querySelectorAll('#gq .gjp'))); };
+  $('#gsp').onclick = part;
   part();
 }
 function gqDictate(r, fin){
-  var sp = gSpOf(r), pre = gWave(sp) + '<div class="gicos">' + gIco('gsp', '🔊', 'Прослушать', 1) + '</div>', cb = function(){ gListenStop(); speakWait(gjpPlain(r), 0.85, null, sp); };
-  gqBuild(r, fin, pre, cb); gListenStop(); speakWait(gjpPlain(r), 0.85, null, sp);
+  var sp = gSpOf(r), pre = gWave(sp) + '<div class="gicos">' + gIco('gsp', '🔊', 'Прослушать', 1) + '</div>', cb = function(){ gListenStop(); speakWait(gjpPlain(r), 0.9, null, sp); };
+  gqBuild(r, fin, pre, cb); gListenStop(); speakWait(gjpPlain(r), 0.9, null, sp);
 }
 function gpListenStart(){
   if (!gq.isStory && !gpS().done[gq.n.id]){ sfx('lock'); toast('Аудирование откроется после основного прохождения'); return; }
   var rs = GR[gq.c], n = gq.n, vs = gq.isStory ? GSTORIES[gq.c].s.map(function(x){ return [0, 0, x[0], x[1], x[2], x[3]]; }) : (gq.boss ? gsh([].concat.apply([], rs.map(function(r){ return gvar(r).slice(0, 2); }))).slice(0, 6) : gvar(rs[n.r]).slice(0, 5));
   gq.t0 = 0; gq.best = 0; gq.listen = true; gq.vs = vs; gq.hp = 3; gq.combo = 0; gq.ok = 0; gq.bad = {}; gq.i = 0;
   var k2 = gq.c + '-' + (gq.boss ? 'b' : (gq.isStory ? 's' : n.r)), Q = [], cnt = vs.length;
-  gq.cast = gCastPick(k2); gq.spk = vs.map(function(_, i){ return gq.cast[GSEQ[i % GSEQ.length] % gq.cast.length]; });
+  gq.cast = gCastPick(k2); gq.spk = vs.map(function(r, i){ return gq.isStory ? gq.cast[GSEQ[i % GSEQ.length] % gq.cast.length] : CAST[gHash(gjpPlain(r)) % CAST.length]; });
+  if (!gq.isStory) gq.cast = gq.spk.filter(function(m, i, arr){ return arr.indexOf(m) === i; });
   vs.forEach(function(r, i){ Q.push({f: function(rr, fin){ gqListenTr(rr, fin, i, cnt); }, r: r, lv: 1, k: k2}); });
   gsh(vs.filter(function(r){ return r[4] >= 0; })).slice(0, gq.isStory ? 6 : 99).forEach(function(r, i){ Q.push({f: function(rr, fin){ gqStoryGap(rr, fin, i === 0); }, r: r, lv: 2, k: k2}); });
   gsh(vs.slice()).slice(0, 3).forEach(function(r){ Q.push({f: gqDictate, r: r, lv: 3, k: k2, nf: 1}); });
   gq.qs = Q; gq.i = 0;
-  gpBox('<button class="gpx" data-act="gpClose" aria-label="Закрыть">✕</button><div class="gpban">' + GT[gq.c][1] + ' Глава ' + (gq.c + 1) + ' · ' + GT[gq.c][0] + '</div>' + gHelpBtn('Вы услышите текст из ' + cnt + ' предложений три раза: сначала по предложениям, затем для каждого пропуска звучит нужный отрывок (кнопка «Весь текст» включает всю историю), и в конце диктант. Включите звук.') + '<h2>' + (gq.isStory ? '📖 ' + esc(GSTORIES[gq.c].t) : '🎧 Аудирование') + '</h2>' + gWave() + gCastRow(gq.cast) + gTipHTML() + '<div class="gcluster"><button class="gmain" id="glgo"><i>▶</i><span>Начать</span></button></div>');
+  gpBox('<button class="gpx" data-act="gpClose" aria-label="Закрыть">✕</button><div class="gpban">' + GT[gq.c][1] + ' Глава ' + (gq.c + 1) + ' · ' + GT[gq.c][0] + '</div>' + gHelpBtn('Вы услышите текст из ' + cnt + ' предложений три раза: сначала по предложениям, затем для каждого пропуска звучит нужный отрывок и в конце диктант. Включите звук.') + '<h2>' + (gq.isStory ? '📖 ' + esc(GSTORIES[gq.c].t) : '🎧 Аудирование') + '</h2>' + gWave() + gCastRow(gq.cast) + gTipHTML() + '<div class="gcluster"><button class="gmain" id="glgo"><i>▶</i><span>Начать</span></button></div>');
   $('#glgo').onclick = function(){ gpNext(); };
 }
 function gqTr(r, fin){ gChoice('<p>Что значит предложение?</p><p class="gjp">' + gsent(r[2]) + '</p>', r[3], gWrongRu(r[3]), fin); }
 function gqGap(r, fin, easy){ var T = gtk(r[2]), g = r[4]; gChoice('<p>Вставьте пропущенное:</p><p class="gjp">' + T.map(function(t, i){ return i === g ? '<u class="gblank">　　</u>' : grb(t); }).join('') + '</p>' + gHint(r[3]), T[g][0], r[5].split(' ').slice(0, easy ? 1 : 3), fin); }
-function gqLis(r, fin){ var sp = CAST[gHash(gjpPlain(r)) % CAST.length]; gChoice(gWave(sp) + '<p>Послушайте и выберите смысл</p><div class="gicos">' + gIco('gsp', '🔊', 'Прослушать', 1) + '</div>', r[3], gWrongRu(r[3]), fin); $('#gsp').onclick = function(){ gListenStop(); speakWait(gjpPlain(r), 0.9, null, sp); }; gListenStop(); speakWait(gjpPlain(r), 0.9, null, sp); }
+function gqLis(r, fin){ var sp = CAST[gHash(gjpPlain(r)) % CAST.length]; gChoice(gWave(sp) + '<p>Послушайте и выберите смысл</p><div class="gicos">' + gIco('gsp', '🔊', 'Прослушать', 1) + '</div>', r[3], gWrongRu(r[3]), fin); $('#gsp').onclick = function(){ gListenStop(); speakWait(gjpPlain(r), 1.0, null, sp); }; gListenStop(); speakWait(gjpPlain(r), 1.0, null, sp); }
 function gqErr(r, fin){
   var T = gtk(r[2]), g = r[4], w = r[5].split(' ')[0], dn = 0;
   $('#gq').innerHTML = '<p>В предложении ошибка. Нажмите на неверную часть.</p>' + gHint(r[3]) + '<div class="gjp">' + T.map(function(t, i){ return '<button class="gchip">' + (i === g ? esc(w) : grb(t)) + '</button>'; }).join('') + '</div><div id="gfb"></div>';
@@ -1650,6 +1830,8 @@ function clearTimer(){ if (timer){ clearInterval(timer); timer = null; } }
 function go(v){
   if (v === 'add') v = 'list';
   if (v === 'gram') v = 'gpath';
+  try { if (window.Player) Player.stop(); } catch (e) {}
+  try { if (window.Kanji) Kanji.stop(); } catch (e) {}
   try { gListenStop(); var _o = document.getElementById('gpov'); if (_o && _o.classList.contains('open')){ _o.classList.remove('open'); gq = null; gnf = false; } } catch (e) {}
   if (typeof _lastView !== 'undefined' && _lastView !== v && _lastView) sfx('nav');
   view = v;
@@ -1664,6 +1846,48 @@ function go(v){
 function setHH(){
   var h = $('header.top');
   if (h) document.documentElement.style.setProperty('--hh', h.offsetHeight + 'px');
+}
+function playerHooks(){
+  return {
+    data: function(){ return {grammar: GR, stories: GSTORIES, themes: GT, cards: state.cards}; },
+    plain: function(s){ return gtk(s).map(function(t){ return t[0]; }).join(''); },
+    lessonOf: function(c){ var m = /Lesson\s+(\d+)/i.exec((c && c.tag) || ''); return m ? parseInt(m[1], 10) : (/Intro/i.test((c && c.tag) || '') ? 0 : null); },
+    speak: speakWait, stop: gListenStop, gen: function(){ return gGen; }, toast: toast
+  };
+}
+function renderListen(){
+  var root = $('#app');
+  if (!window.Player){ root.innerHTML = '<div class="panel"><h2>🎧 Слушать</h2><p class="muted">Модуль player.js не загрузился. Проверьте, что файл лежит рядом с index.html.</p></div>'; return; }
+  root.innerHTML = '<div id="plrRoot"></div>';
+  Player.render(document.getElementById('plrRoot'), playerHooks());
+}
+// ---------- «Кандзи»: срез прогресса лексики и грамматики для порогов открытия локаций (формулы — в kanji.js) ----------
+// Лексика: освоение урока = (0,5·увиденные + 0,5·выученные) / слов; уроки, пропущенные экстерном (path.skipTo), считаются освоенными.
+// Грамматика: глава N = урок N; пройденный уровень (правило, обобщение) даёт 0,7…1,0 по звёздам; истории (-s) не считаются.
+function kjSnapshot(){
+  var L = layout(), idx = keyIndex(), skip = (state.path && state.path.skipTo) || 0, gp = gpS();
+  var out = {vocab: [], grammar: [], card: function(jp, rd){ return idx[jp + '|' + rd] || null; }};
+  L.chapters.forEach(function(ch){
+    var cs = cardsOf(ch.keys, idx), seen = 0, known = 0;
+    cs.forEach(function(c){ if (!isNew(c)){ seen++; if (isKnown(c)) known++; } });
+    var t = cs.length;
+    out.vocab[ch.n] = {total: t, seen: seen, known: known, skipped: skip > ch.n, m: skip > ch.n ? 1 : (t ? (seen * 0.5 + known * 0.5) / t : 0)};
+  });
+  GR.forEach(function(rs, c){
+    var ns = GN.filter(function(x){ return x.c === c && x.t !== 's'; }), done = 0, sum = 0;
+    ns.forEach(function(x){
+      if (!gp.done[x.id]) return;
+      done++; sum += 0.7 + 0.3 * Math.min(3, Math.max(1, (gp.stars && gp.stars[x.id]) || 3)) / 3;
+    });
+    out.grammar[c + 1] = {total: ns.length, done: done, m: ns.length ? sum / ns.length : 0};
+  });
+  return out;
+}
+function renderKanji(){
+  var root = $('#app');
+  if (!window.Kanji){ root.innerHTML = '<div class="panel"><h2>Кандзи</h2><p class="muted">Модуль не загрузился. Проверьте, что файлы kanji.js и data-kanji.js лежат рядом с index.html.</p></div>'; return; }
+  root.innerHTML = '<div id="kjRoot"></div>';
+  Kanji.render(document.getElementById('kjRoot'), {state: function(){ return state.kj; }, save: save, snapshot: kjSnapshot, go: go, toast: toast, sfx: sfx, confetti: confetti});
 }
 function render(){
   viewAnim();
@@ -1681,6 +1905,8 @@ function render(){
   else if (view === 'add') renderAdd();
   else if (view === 'list') renderList();
   else if (view === 'data') renderData();
+  else if (view === 'listen') renderListen();
+  else if (view === 'kanji') renderKanji();
 }
 function refreshTagList(){
   var tags = allTags();
@@ -1713,14 +1939,14 @@ function heroHTML(){
   }
   var sub;
   if (st.streak > 0 && done) sub = 'цель на сегодня выполнена';
-  else if (st.streak > 0) sub = 'выполните цель, чтобы продлить серию';
-  else sub = 'начните серию сегодня!';
+  else if (st.streak > 0) sub = 'цель дня — по желанию, прогресс сохранён';
+  else sub = 'каждый день практики считается';
   var li = lvlInfo(st.xp);
   return '<div class="hero">' +
     '<div class="hb"><div class="flame' + (st.streak > 0 ? '' : ' off') + '">🔥</div>' +
-      '<div class="num' + (st.streak > 0 ? '' : ' off') + '">' + st.streak + ' ' + plural(st.streak, 'день', 'дня', 'дней') + '</div>' +
+      '<div class="num' + (st.streak > 0 ? '' : ' off') + '">' + st.streak + ' ' + plural(st.streak, 'день', 'дня', 'дней') + ' практики</div>' +
       '<div class="cap">' + sub + '</div><div class="week">' + week + '</div>' +
-      '<div class="cap">❄ Заморозок: ' + st.freezes + ' · рекорд: ' + st.best + '</div></div>' +
+      '<div class="cap">🏅 Рекорд: ' + st.best + ' ' + plural(st.best, 'день', 'дня', 'дней') + ' практики</div></div>' +
     '<div class="hb">' + ring + '<div class="cap">' + (done ? 'Цель дня выполнена ✓' : 'Цель дня (карточек)') + '</div></div>' +
     '<div class="hb"><span class="lvbadge">Ур. ' + li.L + ' · ' + lvlTitle(li.L) + '</span>' +
       '<div class="xpbar"><i style="width:' + li.pct + '%"></i></div>' +
@@ -1730,68 +1956,81 @@ function heroHTML(){
 }
 
 /* ============ Главная ============ */
+function portionCap(){ var p = state.settings.portion; return p > 0 ? p : 0; }
+function ringSmall(answered, goal, done){
+  var R = 40, C = 2 * Math.PI * R, pct = Math.min(1, answered / goal);
+  return '<svg viewBox="0 0 100 100" class="ring"><circle class="rb" cx="50" cy="50" r="' + R + '"/><circle class="rf' + (done ? ' done' : '') + '" cx="50" cy="50" r="' + R + '" stroke-dasharray="' + C.toFixed(1) + '" stroke-dashoffset="' + (C * (1 - pct)).toFixed(1) + '" transform="rotate(-90 50 50)"/>' +
+    '<text x="50" y="49" text-anchor="middle" class="rt1">' + Math.min(answered, goal) + '</text><text x="50" y="65" text-anchor="middle" class="rt2">из ' + goal + '</text></svg>';
+}
 function renderHome(){
-  var now = Date.now(), cards = state.cards;
-  var total = cards.length;
-  var nw = cards.filter(isNew).length;
-  var due = cards.filter(function(c){ return !isNew(c) && c.nextReview <= now; }).length;
-  var mastered = cards.filter(function(c){ return c.interval >= 21; }).length;
-  var tags = allTags();
-  var st = state.settings;
+  var cards = state.cards, st = state.settings, tags = allTags();
   if (st.reviewTag && tags.indexOf(st.reviewTag) < 0) st.reviewTag = '';
   st.cramTags = st.cramTags.filter(function(t){ return tags.indexOf(t) >= 0 || t === '★'; });
-  var dueCount = dueList(st.reviewTag).length;
-  var d = peekDay(todayKey());
-
+  var dueAll = dueList(st.reviewTag), dueCount = dueAll.length, d = peekDay(todayKey()), ss = state.stats, li = lvlInfo(ss.xp);
+  var portion = st.portion > 0 ? Math.min(st.portion, dueCount) : dueCount, left = dueCount - portion;
+  var g = greetingJP(), done = !!d.goalDone;
+  var back = ss.back && ss.back.day === todayKey() ? '<div class="hwelcome">С возвращением! 🌿 Ничего не потеряно — начнём с небольшой порции.</div>' : '';
   var opts = '<option value="">Вся база (' + dueList('').length + ' к повторению)</option>' +
-    tags.map(function(t){
-      return '<option value="' + esc(t) + '"' + (t === st.reviewTag ? ' selected' : '') + '>' +
-        esc(t) + ' (' + dueList(t).length + ')</option>';
-    }).join('');
-
+    tags.map(function(t){ return '<option value="' + esc(t) + '"' + (t === st.reviewTag ? ' selected' : '') + '>' + esc(t) + ' (' + dueList(t).length + ')</option>'; }).join('');
   var hard = cards.filter(function(c){ return c.lapses >= 3; }).length;
   var chips = '<button class="chip' + (st.cramTags.length === 0 ? ' on' : '') + '" data-act="chipall">Все уроки</button>' +
     (hard ? '<button class="chip' + (st.cramTags.indexOf('★') >= 0 ? ' on' : '') + '" data-act="chip" data-tag="★">⚠ Сложные (' + hard + ')</button>' : '') +
-    tags.map(function(t){
-      var on = st.cramTags.indexOf(t) >= 0;
-      return '<button class="chip' + (on ? ' on' : '') + '" data-act="chip" data-tag="' + esc(t) + '">' + esc(t) + '</button>';
-    }).join('');
-
-  $('#app').innerHTML = greetHTML() + heroHTML() + pathCardHTML() +
-    '<div class="stats">' +
-      '<div class="stat"><b>' + total + '</b><span>всего карточек</span></div>' +
-      '<div class="stat"><b>' + nw + '</b><span>новых</span></div>' +
-      '<div class="stat"><b>' + due + '</b><span>пора повторить</span></div>' +
-      '<div class="stat"><b>' + mastered + '</b><span>выучено (≥21 дн)</span></div>' +
-    '</div>' +
-    '<div class="panel">' +
-      '<h2>Повторение по расписанию</h2>' +
-      '<p class="muted small" style="margin-top:-6px">Карточки, у которых наступил срок. Новые слова идут по порядку уроков. ' +
-        (st.newLimit > 0 ? 'Лимит новых в день: ' + st.newLimit + ' (сегодня начато: ' + d.intro.length + ').' : 'Лимитов нет.') + '</p>' +
+    tags.map(function(t){ return '<button class="chip' + (st.cramTags.indexOf(t) >= 0 ? ' on' : '') + '" data-act="chip" data-tag="' + esc(t) + '">' + esc(t) + '</button>'; }).join('');
+  var status = dueCount ? 'Сегодня в плане: <b>' + portion + '</b> ' + plural(portion, 'карточка', 'карточки', 'карточек') + (left > 0 ? ' · остальные подождут, спешить некуда' : '')
+                        : 'На сегодня всё повторено 🎉';
+  var cm = courseMode(), chint = '';
+  if (cm !== 'off'){
+    var lim = CR.limit(courseProgress(), cm), held = state.cards.filter(function(c){ return isNew(c) && !CR.allowedNew(c, lim); }).length;
+    chint = '<div class="hcourse">📚 Новые слова — до урока ' + lim + (held ? ' · ещё ' + held + ' откроются вместе с грамматикой' : '') + (held && !dueAll.some(isNew) ? ' · <button class="lnk" data-act="goView" data-v="gpath">пройти следующую главу →</button>' : '') + '</div>';
+  }
+  var cta = dueCount
+    ? '<button class="btn fire big hcta" data-act="startReview">▶ Начать · ' + portion + '</button>'
+    : '<button class="btn fire big hcta" data-act="startCram">▶ Повторить для удовольствия</button>';
+  var tile = function(ic, t, act, v){ return '<button class="htile" data-act="' + act + '"' + (v ? ' data-v="' + v + '"' : '') + '><i>' + ic + '</i><span>' + t + '</span></button>'; };
+  $('#app').innerHTML = '<div class="home">' +
+    '<div class="hgreet"><div><div class="hk">' + g[0] + '</div><div class="hs">' + g[1] + '!</div></div>' +
+      '<span class="hbtns"><button class="hcalm" data-act="cycleTheme" title="Сменить тему оформления" aria-label="Сменить тему">🎨</button>' + '<button class="hcalm' + (st.calm ? ' on' : '') + '" data-act="toggleCalm" title="Спокойный режим: без фона и анимаций" aria-label="Спокойный режим">🌿</button></span></div>' +
+    back +
+    '<div class="hcard"><div class="hring">' + ringSmall(d.answered, st.dailyGoal, done) + '</div>' +
+      '<div class="hstat"><div class="hline">' + status + '</div>' +
+      '<div class="hsub">🔥 ' + ss.streak + ' ' + plural(ss.streak, 'день', 'дня', 'дней') + ' практики · Ур. ' + li.L + ' · ' + (done ? 'цель дня выполнена ✓' : 'цель дня: ' + Math.min(d.answered, st.dailyGoal) + ' из ' + st.dailyGoal) + '</div>' + chint + '</div></div>' +
+    cta +
+    '<div class="hquick"><button class="btn sec" data-act="quick" data-n="5">⚡ 5 карточек</button><button class="btn sec" data-act="quick" data-n="10">⏱ 10 карточек</button></div>' +
+    '<div class="hnav">' + tile('道', 'Лексика', 'goView', 'path') + tile('法', 'Грамматика', 'goView', 'gpath') + tile('字', 'Кандзи', 'goView', 'kanji') + tile('🎧', 'Слушать', 'goView', 'listen') + tile('✍', 'Тест', 'startQuiz') + tile('言', 'Архив', 'goView', 'list') + tile('進', 'Прогресс', 'goView', 'progress') + '</div>' +
+    '<details class="hmore"><summary>Настроить занятие</summary>' +
       '<label>Что повторять</label><select id="reviewTag">' + opts + '</select>' +
-      '<div class="row-f" style="margin-top:14px"><button class="btn big" data-act="startReview">Начать повторение (' + dueCount + ')</button></div>' +
-    '</div>' +
-    '<div class="panel">' +
-      '<h2>Практика и тесты</h2>' +
-      '<p class="muted small" style="margin-top:-6px">«Учить без остановки» гоняет карточки по кругу без влияния на расписание. «Тест» — 4 варианта ответа, как в Duolingo.</p>' +
-      '<label>Выберите уроки (можно несколько)</label><div class="chips">' + chips + '</div>' +
-      '<div class="row-f"><button class="btn big" data-act="startCram">Учить без остановки</button>' +
-      '<button class="btn big sec" data-act="startQuiz">Тест (' + st.quizCount + ')</button>' +
+      '<label>Практика без остановки: выберите уроки</label><div class="chips">' + chips + '</div>' +
+      '<div class="row-f"><button class="btn sec" data-act="startCram">Учить без остановки</button>' +
+      '<button class="btn sec" data-act="startQuiz">Тест (' + st.quizCount + ')</button>' +
       '<select id="quizCount" style="width:auto"><option value="10"' + (st.quizCount === 10 ? ' selected' : '') + '>10 вопросов</option><option value="20"' + (st.quizCount === 20 ? ' selected' : '') + '>20 вопросов</option><option value="50"' + (st.quizCount === 50 ? ' selected' : '') + '>50 вопросов</option></select></div>' +
-    '</div>' +
-    '<p class="muted small">Горячие клавиши: <kbd>Пробел</kbd> — перевернуть, <kbd>1</kbd>–<kbd>4</kbd> — оценка / вариант ответа, <kbd>Backspace</kbd> — отменить последний ответ, <kbd>S</kbd> — озвучить.</p>';
+      '<p class="muted small">Размер порции и спокойный режим — во вкладке «Данные» → «Настройки».</p>' +
+    '</details>' +
+    '<details class="hmore hkeys"><summary>Горячие клавиши</summary><p class="small muted" style="line-height:2">' +
+      '<kbd>Пробел</kbd> перевернуть · <kbd>1</kbd>–<kbd>4</kbd> оценка · <kbd>Backspace</kbd> отменить · <kbd>S</kbd> озвучить · <kbd>Esc</kbd> выйти<br>' +
+      '<kbd>R</kbd> повторение · <kbd>Q</kbd> быстрая сессия · <kbd>T</kbd> тест · <kbd>H</kbd> главная · <kbd>L</kbd> лексика · <kbd>G</kbd> грамматика · <kbd>P</kbd> прогресс · <kbd>A</kbd> архив · <kbd>D</kbd> данные' +
+    '</p></details>' +
+  '</div>';
 }
+function startQuick(n){
+  n = n || 5; var st = state.settings;
+  if (dueList(st.reviewTag).length){ startReview(st.reviewTag, 'home', n, 'quick'); return; }
+  var pool = state.cards.filter(function(c){ return !isNew(c); }).map(function(c){ return c.id; });
+  if (!pool.length) pool = state.cards.map(function(c){ return c.id; });
+  startCramPool(shuffle(pool).slice(0, Math.max(n, 3)), 'home', n, 'quick');
+}
+function exitStudy(){ var sf = study ? study.from : 'home'; if (study) endSession(study.sess); study = null; shownCard = null; go(sf || 'home'); }
 
 /* ============ Занятие (повторение и практика) ============ */
 var study = null;
-function startReview(tags, from){
-  study = {mode: 'review', tag: tags || state.settings.reviewTag, from: from || 'home', flipped: false, undo: null, forceId: null, sess: newSess(), dirFor: null, dir: 'jp'};
+function startReview(tags, from, cap, kind){
+  study = {mode: 'review', cap: cap || 0, capKind: kind || 'portion', tag: tags || state.settings.reviewTag, from: from || 'home', flipped: false, undo: null, forceId: null, sess: newSess(), dirFor: null, dir: 'jp'};
+  study.total0 = dueList(study.tag).length;
   shownCard = null;
   go('study');
 }
-function startCramPool(pool, from){
+function startCramPool(pool, from, cap, kind){
   if (!pool.length){ toast('Нет карточек для практики'); return; }
-  study = {mode: 'cram', pool: pool.slice(), queue: shuffle(pool.slice()), round: 1, flipped: false,
+  study = {mode: 'cram', cap: cap || 0, capKind: kind || 'portion', pool: pool.slice(), queue: shuffle(pool.slice()), round: 1, flipped: false,
            undo: null, lastId: null, sess: newSess(), dirFor: null, dir: 'jp', from: from || 'home'};
   shownCard = null;
   go('study');
@@ -1833,6 +2072,15 @@ function curCard(){
   return byId(study.queue[0]);
 }
 var shownCard = null;
+function sessBarHTML(){
+  if (!study) return '';
+  var total = study.cap ? study.cap : (study.mode === 'review' ? (study.total0 || 0) : (study.pool ? study.pool.length : 0));
+  if (study.mode === 'review' && study.cap && study.total0) total = Math.min(study.cap, study.total0);
+  if (study.capKind === 'fix') total = study.pool ? study.pool.length : total;
+  if (!total) return '';
+  var done = Math.min(study.sess.answered, total), pct = Math.round(done / total * 100);
+  return '<div class="sbar" title="Прогресс сессии"><i style="width:' + pct + '%"></i><span>Сессия: ' + done + ' / ' + total + '</span></div>';
+}
 function goalBarHTML(){
   if (study && study.levelKey){
     var ws = levelIds(study.levelKey).map(byId).filter(Boolean), tot = ws.length, left = ws.filter(function(c){ return isNew(c); }).length;
@@ -1859,13 +2107,25 @@ function renderStudy(){
   } else {
     counts = 'Круг <b>' + study.round + '</b> · осталось: <b>' + study.queue.length + '</b>';
   }
+  if (study.cap) counts += ' · ' + Math.min(study.sess.answered, study.cap) + '/' + study.cap;
   if (study.sess.combo >= 2) counts += ' · 🔥×' + study.sess.combo;
   var top = '<div class="study-top">' +
     '<button class="btn sec sm" data-act="exit">← Выйти</button>' +
     '<div class="counts">' + counts + '</div>' +
     '<button class="btn sec sm" data-act="undo"' + (study.undo ? '' : ' disabled') + ' title="Отменить (Backspace)">↶ Отмена</button>' +
-  '</div>' + goalBarHTML();
+  '</div>' + sessBarHTML() + goalBarHTML();
 
+  var fixDone = study.capKind === 'fix' && study.round > 1;
+  if ((study.cap && study.sess.answered >= study.cap) || fixDone){
+    var s0 = study.sess, mins0 = Math.max(1, Math.round((Date.now() - s0.start) / MIN)), more = study.cap >= 20 ? 10 : 5;
+    endSession(s0);
+    var fixBtn = (!fixDone && s0.missed && s0.missed.length) ? '<button class="btn sec" data-act="cramFix">Повторить ошибки (' + s0.missed.length + ')</button>' : '';
+    app.innerHTML = top + '<div class="panel empty"><div class="big">' + (fixDone ? '💪' : '🌿') + '</div><h2>' + (fixDone ? 'Ошибки проработаны!' : (study.capKind === 'quick' ? 'Быстрая сессия готова!' : 'Порция выполнена!')) + '</h2>' +
+      '<p class="muted">Отличный темп. Остановиться сейчас — тоже победа, прогресс уже сохранён.</p>' +
+      '<div class="sum"><div><b>' + s0.answered + '</b><span>карточек</span></div><div><b>' + Math.round(s0.ok / Math.max(1, s0.answered) * 100) + '%</b><span>точность</span></div><div><b>+' + s0.xp + '</b><span>XP · ' + mins0 + ' мин</span></div></div>' +
+      '<div class="row-f" style="justify-content:center;margin-top:14px">' + (fixDone ? '' : '<button class="btn" data-act="moreCards" data-n="' + more + '">Ещё ' + more + '</button>') + fixBtn + '<button class="btn sec" data-act="exit">На главную</button></div></div>';
+    return;
+  }
   if (!c){
     var msg = '', s = study.sess;
     if (study.mode === 'review'){
@@ -1897,7 +2157,7 @@ function renderStudy(){
         '<div><b>+' + s.xp + '</b><span>XP · ' + mins + ' мин</span></div></div>';
     }
     msg += '<div class="row-f" style="justify-content:center;margin-top:14px">' +
-      '<button class="btn" data-act="cramSame">Учить без остановки</button>' +
+      '<button class="btn" data-act="cramSame">Учить без остановки</button>' + (s.missed && s.missed.length ? '<button class="btn sec" data-act="cramFix">Повторить ошибки (' + s.missed.length + ')</button>' : '') +
       '<button class="btn sec" data-act="exit">' + (study.from === 'path' ? 'К карте' : 'На главную') + '</button></div>';
     endSession(s);
     app.innerHTML = top + '<div class="panel empty">' + msg + '</div>';
@@ -1909,15 +2169,23 @@ function renderStudy(){
     '<div class="tagline">' + esc(c.tag) + (isNew(c) ? ' · новая' : '') + (c.lapses >= 3 ? ' · ⚠' : '') + '</div>' +
     '<div class="tools"><button class="ib" data-act="speak" title="Озвучить (S)">🔊</button><button class="ib" data-act="editCur" title="Изменить">✎</button></div>' +
     (ru ? '<div class="jp ruf">' + esc(c.meaning) + '</div>' : '<div class="jp">' + esc(c.jp) + '</div>');
+  if (!study.flipped && study.help > 0){
+    var rd0 = c.reading || c.jp;
+    front += '<div class="hintline">💡 Подсказка: ' + esc(rd0.charAt(0)) + '・'.repeat(Math.max(0, Math.min(6, rd0.length - 1))) + '</div>';
+  }
   if (study.flipped){
     if (ru){
-      front += '<div class="back"><div class="jpb">' + esc(c.jp) + '</div>' + (c.reading && c.reading !== c.jp ? '<div class="reading">' + esc(c.reading) + '</div>' : '') + '</div>';
+      front += '<div class="back"><div class="jpb">' + esc(c.jp) + '</div>' + (c.reading && c.reading !== c.jp ? '<div class="reading">' + esc(c.reading) + '</div>' : '') + vmetaHTML(c) + '</div>';
     } else {
       front += '<div class="back">' + (c.reading ? '<div class="reading">' + esc(c.reading) + '</div>' : '') +
-        '<div class="meaning">' + esc(c.meaning) + '</div></div>';
+        '<div class="meaning">' + esc(c.meaning) + '</div>' + vmetaHTML(c) + '</div>';
     }
   } else {
     front += '<div class="hint">нажмите на карточку или пробел</div>';
+  }
+  if (study.flipped && CR && (c.lapses >= 1 || study.sess.missed.indexOf(c.id) >= 0)){
+    var why = CR.whyNote(c, state.cards);
+    if (why) front += '<div class="whynote">💡 ' + esc(why) + '</div>';
   }
   front += '</div>';
 
@@ -1926,7 +2194,7 @@ function renderStudy(){
     actions = '<button class="btn show" data-act="flip">Показать ответ <kbd>Пробел</kbd></button>';
   } else {
     var labels = ['Снова', 'Трудно', 'Хорошо', 'Легко'];
-    actions = '<div class="grades">' + labels.map(function(lb, g){
+    actions = (isMobileEnv() && state.settings.swipes !== false ? '<div class="swhint">← Снова · Хорошо →</div>' : '') + '<div class="grades">' + labels.map(function(lb, g){
       var t;
       if (study.mode === 'review'){
         var r = calc(c, g);
@@ -1939,11 +2207,13 @@ function renderStudy(){
     }).join('') + '</div>';
   }
   app.innerHTML = top + front + '<div class="actions">' + actions + '</div>';
+  if (!study.flipped && window.scrollY > 0) window.scrollTo(0, 0);   // новая карточка — с начала страницы (после прокрутки к примеру)
 }
 function flip(){
   if (!study || study.flipped || !shownCard) return;
   study.flipped = true;
   renderStudy();
+  vexReveal();
   if (state.settings.autoSpeak) speakCard(shownCard);
 }
 function insertAt(pos){
@@ -1968,6 +2238,12 @@ function grade(g){
   }
   study.undo = undo;
   var res = record(c, g, study.mode === 'review' ? 0 : 1, wasNew, study.sess);
+  if (g === 0){
+    study.againRun = (study.againRun || 0) + 1;
+    if (study.sess.missed.indexOf(c.id) < 0) study.sess.missed.push(c.id);
+    if (study.againRun >= 2) study.help = 3;        // две ошибки подряд — подсказка вместо провала
+  } else { study.againRun = 0; if (study.help > 0) study.help--; }
+  if (CR) CR.noteTrap(state.stats, 'recall', g > 0);
   save();
   study.flipped = false;
   shownCard = null;
@@ -2316,7 +2592,39 @@ function applyLite(rerender){
   applyTheme();
   if (rerender && was !== LITE && document.getElementById('gmap')) renderGPath();
 }
+// ---- темы оформления: «Сакура» — по умолчанию, остальные включаются в «Данные» или кнопкой 🎨 на главной ----
+var THEMES = [
+  {id: 'sakura', name: 'Сакура', sub: 'по умолчанию', pv: 'linear-gradient(135deg,#3b2b9c,#ff6e9f)', tc: '#2a2070'},
+  {id: 'neon', name: 'Неон-сити', sub: 'киберпанк', pv: 'linear-gradient(135deg,#0b0820,#ff2bd6 60%,#00e5ff)', tc: '#0b0820'},
+  {id: 'ember', name: 'Угольный рыцарь', sub: 'тёмное фэнтези', pv: 'linear-gradient(135deg,#120e0c,#7a3a12 60%,#e8a33a)', tc: '#120e0c'},
+  {id: 'pixel', name: '8-бит квест', sub: 'JRPG', pv: 'linear-gradient(135deg,#0b1230,#3552d6 60%,#ffd23f)', tc: '#0b1230'},
+  {id: 'retro', name: 'Ретровейв', sub: 'закат 80-х', pv: 'linear-gradient(180deg,#12063a,#7b1fa2 50%,#ff3d8b 75%,#ffb347)', tc: '#1a0b3a'},
+  {id: 'forest', name: 'Лес духов', sub: 'тихий сумрак', pv: 'linear-gradient(135deg,#0b2a2a,#2f8f6b 60%,#ffe9a8)', tc: '#0b2a2a'},
+  {id: 'manga', name: 'Манга-тушь', sub: 'чёрно-белый комикс', pv: 'linear-gradient(135deg,#111,#f2f2f2 55%,#e11d2e)', tc: '#121212'}
+];
+function themeOf(){
+  var id = state && state.settings && state.settings.theme;
+  for (var i = 0; i < THEMES.length; i++) if (THEMES[i].id === id) return THEMES[i];
+  return THEMES[0];
+}
+function themePickerHTML(){
+  var cur = themeOf().id;
+  return '<label>Тема оформления</label><div class="themes">' + THEMES.map(function(t){
+    return '<button type="button" class="thm' + (t.id === cur ? ' on' : '') + '" data-act="setTheme" data-id="' + t.id + '" style="--tp:' + t.pv + '"><i></i><b>' + esc(t.name) + '</b><small>' + esc(t.sub) + '</small></button>';
+  }).join('') + '</div>';
+}
+function setTheme(id){
+  if (!state || !state.settings) return;
+  state.settings.theme = id; save(); applyTheme();
+  var ps = document.querySelectorAll('.thm'); for (var i = 0; i < ps.length; i++) ps[i].classList.toggle('on', ps[i].getAttribute('data-id') === themeOf().id);
+  toast('🎨 Тема: ' + themeOf().name);
+}
 function applyTheme(){
+  var th = themeOf(), de = document.documentElement;
+  if (th.id === 'sakura') de.removeAttribute('data-theme'); else de.setAttribute('data-theme', th.id);
+  var mt = document.querySelector('meta[name="theme-color"]'); if (mt) mt.setAttribute('content', th.tc);
+  if (th.id === 'pixel' && !document.getElementById('thmfont')){ var lk = document.createElement('link'); lk.id = 'thmfont'; lk.rel = 'stylesheet'; lk.href = 'https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;700&display=swap'; document.head.appendChild(lk); }
+  document.documentElement.classList.toggle('calm', !!(state && state.settings && state.settings.calm));
   var on = !(state && state.settings && state.settings.petals === false);
   document.body.classList.toggle('nopetals', !on);
   var n = LITE ? 5 : 12, pe = document.getElementById('petals');
@@ -2333,12 +2641,6 @@ function applyTheme(){
 function greetingJP(){
   var h = new Date().getHours();
   return h < 5 ? ['こんばんは', 'Доброй ночи'] : (h < 11 ? ['おはよう', 'Доброе утро'] : (h < 18 ? ['こんにちは', 'Добрый день'] : ['こんばんは', 'Добрый вечер']));
-}
-function greetHTML(){
-  var g = greetingJP(), d = new Date(), info = pathInfo(), ch = info.cur >= 0 ? info.nodes[info.cur].nd.ch : 23;
-  var ru = d.toLocaleDateString('ru-RU', {day: 'numeric', month: 'long', weekday: 'long'});
-  return '<div class="greet">' + sceneSVG(ch, 'g') + '<div class="gt"><div><div class="gk">' + g[0] + '</div><div class="gs">' + g[1] + '! Продолжим путь?</div></div>' +
-    '<div class="gd"><b style="font-family:var(--mincho);font-size:18px">' + (d.getMonth() + 1) + '月' + d.getDate() + '日</b><br>' + esc(ru) + '</div></div></div>';
 }
 
 var _rvIO = null;
@@ -2391,7 +2693,8 @@ function startQuizPool(ids, cfg){
           picked: null, opts: null, dir: 'jp', missed: [], done: false, correct: 0,
           type: cfg.type || 'normal', level: cfg.level || '', label: cfg.label || '', bonusXp: cfg.bonusXp || 30, from: cfg.from || 'home',
           maxHearts: cfg.hearts || 0, hearts: cfg.hearts || 0, firstTotal: ids.length, firstCorrect: 0,
-          failed: false, result: null, bonus: 0, typed: !!cfg.typed, input: '', hint: false, lastOk: false};
+          failed: false, result: null, bonus: 0, typed: !!cfg.typed, input: '', hint: false, lastOk: false,
+          cm: {}, wrongRun: 0, kind: 'choice', lv: 0, expl: null};
   prepQuestion();
   go('quiz');
 }
@@ -2407,19 +2710,41 @@ function prepQuestion(){
   var q = quiz.queue[quiz.i]; if (!q) return;
   if (quiz.typed){ quiz.picked = null; quiz.hint = false; quiz.input = ''; return; }
   var c = byId(q.id);
-  quiz.dir = pickDir();
-  var key = quiz.dir === 'jp' ? 'meaning' : 'jp';
+  quiz.dir = pickDir(); quiz.kind = 'choice'; quiz.lv = 0; quiz.expl = null;
+  var key = quiz.dir === 'jp' ? 'meaning' : 'jp', seen, opts;
+  if (CR && state.settings.smartQuiz !== false){
+    quiz.lv = CR.level(c, {cardMiss: quiz.cm[c.id] || 0, wrongRun: quiz.wrongRun || 0});
+    // иногда вместо «что значит» — «как читается» (для слов с кандзи; чаще, если чтение подводит)
+    if (quiz.type === 'normal' && CR.pickKind(c, state.stats.trap) === 'read'){
+      var rq = CR.readingQuestion(c, state.cards, {level: quiz.lv});
+      if (rq.enough){ quiz.kind = 'read'; quiz.opts = rq.opts; quiz.picked = null; return; }
+    }
+    // «ловушки»: омофоны, общие иероглифы, похожее чтение; после ошибок — меньше и проще
+    var picks = CR.distractors(c, state.cards, key, quiz.lv >= 2 ? 2 : 3, {level: quiz.lv});
+    if (picks.length >= 2){
+      seen = {}; opts = [c].concat(picks).filter(function(x){ if (seen[x[key]]) return false; seen[x[key]] = 1; return true; });
+      quiz.opts = shuffle(opts); quiz.picked = null; return;
+    }
+  }
   var same = [], other = [];
   state.cards.forEach(function(x){
     if (x.id === c.id || x[key] === c[key]) return;
     (x.tag === c.tag ? same : other).push(x);
   });
   shuffle(same); shuffle(other);
-  var picks = same.slice(0, 3);
-  if (picks.length < 3) picks = picks.concat(other.slice(0, 3 - picks.length));
-  var seen = {}, opts = [c].concat(picks).filter(function(x){ if (seen[x[key]]) return false; seen[x[key]] = 1; return true; });
+  var pk = same.slice(0, 3);
+  if (pk.length < 3) pk = pk.concat(other.slice(0, 3 - pk.length));
+  seen = {}; opts = [c].concat(pk).filter(function(x){ if (seen[x[key]]) return false; seen[x[key]] = 1; return true; });
   quiz.opts = shuffle(opts);
   quiz.picked = null;
+}
+function quizHint(c){
+  if (!quiz || quiz.lv < 1 || quiz.picked !== null) return '';
+  var t;
+  if (quiz.kind === 'read') t = 'значение: ' + c.meaning;
+  else if (quiz.dir === 'jp') t = (c.reading && c.reading !== c.jp) ? 'чтение: ' + c.reading : 'перевод начинается с «' + String(c.meaning || '?').charAt(0) + '…»';
+  else t = 'начинается с «' + (c.reading || c.jp).charAt(0) + '»';
+  return '<div class="qhint">💡 Подсказка · ' + esc(t) + '</div>';
 }
 function heartsHTML(){
   if (!quiz.maxHearts) return quiz.sess.combo >= 2 ? '🔥×' + quiz.sess.combo : '&nbsp;';
@@ -2435,11 +2760,11 @@ function renderQuiz(){
     '<div class="counts">' + heartsHTML() + '</div></div>';
   if (quiz.done || quiz.i >= total){ renderQuizEnd(top); return; }
   if (quiz.typed){ renderTyped(top); return; }
-  var q = quiz.queue[quiz.i], c = byId(q.id), ru = quiz.dir === 'ru';
+  var q = quiz.queue[quiz.i], c = byId(q.id), ru = quiz.dir === 'ru' && quiz.kind !== 'read';
   var label = quiz.type === 'boss' ? 'БОСС · ' : ((quiz.type === 'level' || quiz.type === 'skip') ? quiz.label + ' · ' : '');
-  var html = top + '<div class="qcard"><div class="ask">' + label + (ru ? 'Как это по-японски?' : 'Что это значит?') + (q.retry ? ' · повтор ошибки' : '') + '</div>' +
+  var html = top + '<div class="qcard"><div class="ask">' + label + (quiz.kind === 'read' ? 'Как читается?' : (ru ? 'Как это по-японски?' : 'Что это значит?')) + (q.retry ? ' · повтор ошибки' : '') + '</div>' +
     (ru ? '<div class="jp ruf">' + esc(c.meaning) + '</div>' : '<div class="jp">' + esc(c.jp) + '</div>') +
-    '<div class="tools" style="position:absolute;top:8px;right:10px"><button class="ib" data-act="speak" title="Озвучить (S)">🔊</button></div></div>';
+    '<div class="tools" style="position:absolute;top:8px;right:10px"><button class="ib" data-act="speak" title="Озвучить (S)">🔊</button></div></div>' + quizHint(c);
   html += '<div class="opts">' + quiz.opts.map(function(o, i){
     var cls = 'opt';
     if (quiz.picked !== null){
@@ -2447,7 +2772,7 @@ function renderQuiz(){
       else if (i === quiz.picked) cls += ' wrong';
       else cls += ' dim';
     }
-    var inner = ru ? '<span class="t j">' + esc(o.jp) + (o.reading && o.reading !== o.jp ? '<small>' + esc(o.reading) + '</small>' : '') + '</span>'
+    var inner = quiz.kind === 'read' ? '<span class="t j">' + esc(o.reading) + '</span>' : ru ? '<span class="t j">' + esc(o.jp) + (o.reading && o.reading !== o.jp ? '<small>' + esc(o.reading) + '</small>' : '') + '</span>'
                    : '<span class="t">' + esc(o.meaning) + '</span>';
     return '<button class="' + cls + '" data-opt="' + i + '"><span class="n">' + (i + 1) + '</span>' + inner + '</button>';
   }).join('') + '</div>';
@@ -2455,7 +2780,8 @@ function renderQuiz(){
     var ok = quiz.opts[quiz.picked].id === c.id;
     html += '<div class="fb ' + (ok ? 'ok' : 'no') + '"><div>' + (ok ? '<b>Верно!</b>' : '<b>Неверно</b>') +
       '<div class="small muted">' + esc(c.jp) + (c.reading && c.reading !== c.jp ? ' (' + esc(c.reading) + ')' : '') + ' — ' + esc(c.meaning) + '</div></div>' +
-      '<button class="btn' + (ok ? '' : ' sec') + '" data-act="quizNext">Дальше <kbd>Пробел</kbd></button></div>';
+      '<button class="btn' + (ok ? '' : ' sec') + '" data-act="quizNext">Дальше <kbd>Пробел</kbd></button></div>' +
+      (!ok && quiz.expl && quiz.expl.text ? '<div class="why">💡 ' + esc(quiz.expl.text) + '</div>' : '');
   }
   app.innerHTML = html;
 }
@@ -2528,6 +2854,16 @@ function quizPick(i){
   if (!quiz.opts[i]) return;
   quiz.picked = i;
   var ok = quiz.opts[i].id === c.id;
+  if (CR){
+    var qk = quiz.kind === 'read' ? 'read' : (quiz.dir === 'jp' ? 'meaning' : 'recall');
+    CR.noteTrap(state.stats, qk, ok);
+    if (ok){ quiz.wrongRun = 0; quiz.expl = null; }
+    else {
+      CR.noteCardMiss(c, qk);
+      quiz.wrongRun = (quiz.wrongRun || 0) + 1; quiz.cm[c.id] = (quiz.cm[c.id] || 0) + 1;
+      quiz.expl = CR.explain(c, quiz.opts[i], quiz.kind === 'read' ? 'read' : (quiz.dir === 'jp' ? 'meaning' : 'jp'), state.cards);
+    }
+  }
   var res = record(c, ok ? 2 : 0, 2, false, quiz.sess);
   if (ok){
     quiz.correct++;
@@ -2925,12 +3261,6 @@ function curLabel(info){
   var nd = info.nodes[info.cur].nd, nm = lvlMeta(nd)[0];
   return 'Сейчас: «' + nm + '»';
 }
-function pathCardHTML(){
-  var info = pathInfo(), ch = info.cur >= 0 ? info.nodes[info.cur].nd.ch : 23;
-  return '<div class="panel pathcard"><div class="pcscene">' + sceneSVG(ch, 'h') + '</div><div class="pcin"><div><h2><span class="kz">道</span> Путь Genki</h2><p class="muted small" style="margin:0">' + esc(curLabel(info)) +
-    ' · пройдено ' + info.passedN + ' из ' + info.nodes.length + '</p></div>' +
-    '<button class="btn fire big" data-act="gotoPath">Открыть карту</button></div></div>';
-}
 function starsHTML(n){
   var s = '';
   for (var i = 0; i < 3; i++) s += i < n ? '★' : '<span class="off">★</span>';
@@ -3049,7 +3379,7 @@ function renderPath(){
   if (curY < 0) curY = 0;
   items.forEach(function(h, q){ (Math.abs(iy[q] - curY) <= lim ? now : rest).push({h: h, y: iy[q]}); });
   $('#app').innerHTML =
-    '<div class="pathbar"><div class="pbtop"><b><span class="kz">道</span> Путь Genki</b><span>' + head + '</span></div>' +
+    '<div class="pathbar"><div class="pbtop"><b><span class="kz">道</span> Лексика</b><span>' + head + '</span></div>' +
       '<div class="segs" style="grid-template-columns:repeat(' + segN + ',1fr)">' + segs + '</div>' +
       '<div class="pbsub"><span>Уровней пройдено ' + info.lvlPassed + ' / ' + info.lvlTotal + ' · слов изучено ' + pct + '% (' + info.seen + ' / ' + info.total + ')</span><span class="grow"></span>' +
       '<button class="btn sec sm" data-act="toCurrent">К текущему</button></div></div>' +
@@ -3330,13 +3660,26 @@ function mstNextStory(){ if (!mst) return; closeAnim($('#celebrate')); mstLoad(1
 function mstNext(){ if (!mst) return; mstLoad((mst.v + 1) % 2); mstRender(); var bx = document.querySelector('#mstov .mstbox'); if (bx) bx.scrollTop = 0; }
 function mstListen(){
   if (!mst) return; gListenStop();
-  var T = mst.T, gw = T.gaps.map(function(id){ return byId(id).jp; }), st = {stop: false}, gen = gGen, h = gHash(mst.key + mst.v);
-  var solo = CAST[h % CAST.length];
+  var T = mst.T, gw = T.gaps.map(function(id){ return byId(id).jp; }), st = {stop: false}, gen = gGen, yu = castById('yuki'), ke = castById('ken');
+  function pieces(arr, cm, done){
+    (function one(k){
+      if (st.stop || gen !== gGen) return;
+      if (k >= arr.length){ done(); return; }
+      var pc = arr[k], go = function(){ one(k + 1); };
+      if (pc.url) gSpeakClip(pc.url, pc.text, 1.0, go, cm, function(){ speakWait(pc.text, 1.0, go, cm, 1); });
+      else speakWait(pc.text, 1.0, go, cm);
+    })(0);
+  }
   (function next(i){
     if (st.stop || gen !== gGen || i >= T.sents.length) return;
-    var s = T.sents[i], txt = s.gap < 0 ? s.jp : s.pre + gw[s.gap] + s.post;
-    var cm = mst.v ? (i % 2 ? castById('yuki') : castById('ken')) : solo;
-    speakWait(txt, 0.95, function(){ if (st.stop || gen !== gGen) return; setTimeout(function(){ next(i + 1); }, 500); }, cm);
+    var s = T.sents[i], cm = mst.v ? (i % 2 ? yu : ke) : yu;
+    var after = function(){ if (st.stop || gen !== gGen) return; setTimeout(function(){ next(i + 1); }, 500); };
+    if (s.gap < 0){ speakWait(s.jp, 1.0, after, cm); return; }
+    var c = byId(T.gaps[s.gap]), wt = c ? ttsText(c) : '', wu = gWordUrl(wt, cm.id), pre = String(s.pre || '').trim(), post = String(s.post || '').trim();
+    if (wu && (!pre || gClipUrl(pre, cm)) && (!post || gClipUrl(post, cm))){
+      var arr = []; if (pre) arr.push({text: pre}); arr.push({url: wu, text: wt}); if (post) arr.push({text: post});
+      pieces(arr, cm, after);
+    } else speakWait(s.pre + gw[s.gap] + s.post, 1.0, after, cm);
   })(0);
 }
 
@@ -3657,7 +4000,7 @@ function resetCard(){
 function askConfirm(msg, onYes, yesLabel){
   var old = document.getElementById('askm'); if (old) old.parentNode.removeChild(old);
   var m = document.createElement('div'); m.id = 'askm'; m.className = 'modal open'; m.style.zIndex = 90;
-  m.innerHTML = '<div class="box" style="max-width:380px;text-align:center"><div style="font-size:34px">⚠️</div><p style="font-size:16px;margin:8px 0 16px">' + esc(msg) + '</p>' +
+  m.innerHTML = '<div class="box" role="alertdialog" aria-modal="true" aria-label="Подтверждение" style="max-width:380px;text-align:center"><div style="font-size:34px" aria-hidden="true">⚠️</div><p style="font-size:16px;margin:8px 0 16px">' + esc(msg) + '</p>' +
     '<div class="row-f" style="justify-content:center"><button class="btn danger" data-ask="y">' + esc(yesLabel || 'Да, сбросить') + '</button><button class="btn sec" data-ask="n">Отмена</button></div></div>';
   m.addEventListener('click', function(e){
     var b = e.target.closest('[data-ask]');
@@ -3671,6 +4014,7 @@ function askConfirm(msg, onYes, yesLabel){
 function delCard(id){
   var c = byId(id); if (!c) return;
   askConfirm('Удалить карточку «' + c.jp + '»?', function(){
+    state.del = state.del || {}; state.del[id] = Date.now();
     state.cards = state.cards.filter(function(x){ return x.id !== id; });
     save(); renderList(); toast('Удалено');
   }, 'Удалить');
@@ -3690,6 +4034,11 @@ function renderData(){
         '<option value="jp"' + (s.direction === 'jp' ? ' selected' : '') + '>Японский → перевод</option>' +
         '<option value="ru"' + (s.direction === 'ru' ? ' selected' : '') + '>Перевод → японский</option>' +
         '<option value="mix"' + (s.direction === 'mix' ? ' selected' : '') + '>Вперемешку</option></select></div></div>' +
+      '<label>Размер порции повторения (сколько карточек в одном заходе)</label><select id="set_portion">' + [[10, '10 карточек'], [20, '20 карточек'], [30, '30 карточек'], [50, '50 карточек'], [0, 'Без ограничения']].map(function(o){ return '<option value="' + o[0] + '"' + ((s.portion == null ? 20 : s.portion) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>' +
+      '<label>Порядок новых слов (связка с грамматикой)</label><select id="set_course">' + [['soft', 'Следовать курсу: до текущего урока + один вперёд'], ['strict', 'Строго: только до текущего урока'], ['off', 'Свободно: все слова по порядку']].map(function(o){ return '<option value="' + o[0] + '"' + ((s.course || 'off') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>' +
+      '<label class="chk"><input type="checkbox" id="set_smart"' + (s.smartQuiz !== false ? ' checked' : '') + '> Умные варианты в тестах: ловушки (омофоны, похожие иероглифы), вопросы на чтение, подсказки после ошибок</label>' +
+      themePickerHTML() + '<label class="chk"><input type="checkbox" id="set_calm"' + (s.calm ? ' checked' : '') + '> 🌿 Спокойный режим: без фонового рисунка, лепестков и анимаций</label>' +
+      '<label class="chk"><input type="checkbox" id="set_swipes"' + (s.swipes !== false ? ' checked' : '') + '> Свайпы на телефоне: влево — «Снова», вправо — «Хорошо» (после показа ответа)</label>' +
       '<label>Лимит новых карточек в день (0 — без лимита)</label><input type="number" id="set_new" min="0" max="1000" value="' + (s.newLimit || 0) + '">' +
       '<label class="chk"><input type="checkbox" id="set_speak"' + (s.autoSpeak ? ' checked' : '') + '> Автоматически озвучивать слово при показе ответа</label>' +
       '<label class="chk"><input type="checkbox" id="set_sound"' + (s.sound ? ' checked' : '') + '> Звуковые эффекты</label>' +
@@ -3744,7 +4093,7 @@ function buildInfoPanel(){
   return '<div class="panel"><h2>Версия сборки</h2><p class="small muted">app.js ' + APP_BUILD + ' · data-images.js ' + (typeof DATA_BUILD !== 'undefined' ? DATA_BUILD : 'старый') + ' · фонов в файле: ' + Object.keys(BGI).length + ' · глав с картинкой: ' + GKEY.filter(function(k, c){ return !!gPhoto(c); }).length + ' из ' + GKEY.length + '</p><p class="small muted">Фоны глав грамматики: 5 → ' + ok(4) + ' · 18 → ' + ok(17) + ' · 22 → ' + ok(21) + '. Должно быть: dojo3, torii3, yokai3.</p></div>';
 }
 function exportObj(){
-  return {app: 'jp-srs', version: 3, exported: new Date().toISOString(), cards: state.cards, settings: state.settings, stats: state.stats, path: state.path, gram: state.gram, gp: state.gp};
+  return {app: 'jp-srs', version: 3, exported: new Date().toISOString(), cards: state.cards, settings: state.settings, stats: state.stats, path: state.path, gram: state.gram, gp: state.gp, kj: state.kj};
 }
 function download(name, text, type){
   var blob = new Blob([text], {type: type || 'application/json'});
@@ -3830,6 +4179,7 @@ function mergeStats(b){
   if ((b.bestCombo || 0) > a.bestCombo) a.bestCombo = b.bestCombo;
   if ((b.lastDay || '') > a.lastDay){ a.lastDay = b.lastDay; a.streak = b.streak || 0; a.freezes = b.freezes != null ? b.freezes : a.freezes; }
   Object.keys(b.ach || {}).forEach(function(k){ if (!a.ach[k]) a.ach[k] = b.ach[k]; });
+  Object.keys(b.trap || {}).forEach(function(k){ var t = a.trap || (a.trap = {}), y = b.trap[k] || {}; t[k] = t[k] ? {n: Math.max(t[k].n || 0, y.n || 0), miss: Math.max(t[k].miss || 0, y.miss || 0)} : {n: y.n || 0, miss: y.miss || 0}; });
 }
 function importText(text, mode){
   text = (text || '').replace(/^﻿/, '').trim();
@@ -3846,12 +4196,14 @@ function importText(text, mode){
 
   if (mode === 'replace'){
     askConfirm('Заменить ВСЮ текущую базу (' + state.cards.length + ' карточек) на импортированную (' + norm.length + ')?', function(){
+    state.del = state.del || {}; var keepId = {}, tImp = Date.now(); norm.forEach(function(c){ keepId[c.id] = 1; }); state.cards.forEach(function(c){ if (!keepId[c.id]) state.del[c.id] = tImp; });
     state.cards = norm;
     if (extra && extra.stats) state.stats = Object.assign(defStats(), extra.stats);
     if (extra && extra.settings) state.settings = Object.assign(defSettings(), extra.settings);
     if (extra && extra.path) state.path = Object.assign(defPath(), extra.path);
     if (extra && extra.gram) state.gram = extra.gram;
     if (extra && extra.gp) state.gp = extra.gp;
+    if (extra && extra.kj) state.kj = normKj(extra.kj);
     state.vocabVersion = VOCAB_VERSION;
     state = normState(payload());
     save(); render();
@@ -3886,6 +4238,7 @@ function importText(text, mode){
     Object.keys(extra.path.story || {}).forEach(function(k){ state.path.story[k] = Object.assign({}, extra.path.story[k], state.path.story[k] || {}); });
   }
   if (extra && extra.gp) state.gp = Store.mergeVal(state.gp, extra.gp);
+  if (extra && extra.kj) state.kj = normKj(Store.mergeKj(state.kj || {}, extra.kj));
   if (extra && extra.gram) state.gram = Store.mergeVal(state.gram, extra.gram);
   state = normState(payload());
   save(); render();
@@ -3911,7 +4264,13 @@ document.addEventListener('click', function(e){
   if (!el) return;
   var act = el.dataset.act;
   switch (act){
-    case 'startReview': startReview(); break;
+    case 'startReview': startReview(undefined, 'home', portionCap()); break;
+    case 'quick': startQuick(+el.dataset.n || 5); break;
+    case 'moreCards': if (study){ study.cap += (+el.dataset.n || 5); study.sess.ended = false; renderStudy(); } break;
+    case 'goView': go(el.dataset.v); break;
+    case 'setTheme': setTheme(el.dataset.id); break;
+    case 'cycleTheme': (function(){ var k = 0; for (var q = 0; q < THEMES.length; q++) if (THEMES[q].id === themeOf().id) k = q; setTheme(THEMES[(k + 1) % THEMES.length].id); })(); break;
+    case 'toggleCalm': state.settings.calm = !state.settings.calm; save(); applyTheme(); toast(state.settings.calm ? '🌿 Спокойный режим включён' : 'Спокойный режим выключен'); if (view === 'home') renderHome(); break;
     case 'gotoPath': go('path'); break;
     case 'openLevel': openLevel(el.dataset.lvl); break;
     case 'closeLvl': closeLvl(); break;
@@ -3933,7 +4292,7 @@ document.addEventListener('click', function(e){
     case 'gaGo': (function(c){ go('gpath'); setTimeout(function(){ gpFocus(c); }, 80); })(+el.dataset.c); break;
     case 'gpZone': if (!gMoved){ var zc = +el.dataset.c; if (!(gNear && gFocusC === zc)) gpFocus(zc); } break;
     case 'gpFit': gpFit(); break;
-    case 'gpSay': speak(gvar(GR[gq.c][gq.n.r]).map(function(v){ return gtk(v[2]).map(function(t){ return t[0]; }).join(''); }).join('。')); break;
+    case 'gpSay': (function(){ var els = document.querySelectorAll('.gpbox .gjp'); gSaySeq(gvar(GR[gq.c][gq.n.r]).map(function(v, i){ return {text: gtk(v[2]).map(function(t){ return t[0]; }).join(''), el: els[i]}; })); })(); break;
     case 'gpCenter': gpCenter(); break;
     case 'gpZin': case 'gpZout': e.stopPropagation(); gpZoomStep(act === 'gpZin' ? 1 : -1); break;
     case 'gpFull': gpToggleFull(); break;
@@ -3974,9 +4333,10 @@ document.addEventListener('click', function(e){
     case 'chipall': state.settings.cramTags = []; save(); renderHome(); break;
     case 'flip': flip(); break;
     case 'undo': undo(); break;
-    case 'exit': var sf = study ? study.from : 'home'; if (study) endSession(study.sess); study = null; shownCard = null; go(sf || 'home'); break;
+    case 'exit': exitStudy(); break;
     case 'quizExit': var qf = quiz ? quiz.from : 'home'; if (quiz) endSession(quiz.sess); quiz = null; go(qf || 'home'); break;
     case 'quizNext': quizNext(); break;
+    case 'cramFix': var fx = study && study.sess ? study.sess.missed.slice() : []; study = null; startCramPool(fx, 'home', 0, 'fix'); break;
     case 'cramMissed':
       var ms = quiz ? quiz.missed.slice() : [];
       quiz = null; startCramPool(ms); break;
@@ -4027,13 +4387,14 @@ document.addEventListener('click', function(e){
       });
       break;
     case 'resetStats':
-      askConfirm('Сбросить ВСЁ: серию, XP, достижения, историю дней, путь Genki (уровни, тесты, мастера) и прогресс всех карточек? Сами слова останутся.', function(){
+      askConfirm('Сбросить ВСЁ: серию, XP, достижения, историю дней, путь лексики (уровни, тесты, мастера), прогресс кандзи и прогресс всех карточек? Сами слова останутся.', function(){
         state.cards.forEach(function(c){ c.interval = 0; c.ease = 2.5; c.reps = 0; c.lapses = 0; c.nextReview = 0; c.last = 0; });
-        state.stats = defStats(); state.path = defPath(); study = null; quiz = null; save(); render(); toast('Всё сброшено: путь начинается с нуля');
+        state.stats = defStats(); state.path = defPath(); state.kj = normKj({}); study = null; quiz = null; save(); render(); toast('Всё сброшено: путь начинается с нуля');
       });
       break;
     case 'wipe':
       askConfirm('Удалить ВСЕ карточки? Это действие нельзя отменить (кроме импорта резервной копии).', function(){
+        state.del = state.del || {}; var tNow = Date.now(); state.cards.forEach(function(c){ state.del[c.id] = tNow; });
         state.cards = []; state.path = defPath(); save(); render(); toast('Все карточки удалены');
       }, 'Удалить всё');
       break;
@@ -4054,6 +4415,16 @@ document.addEventListener('change', function(e){
     state.settings.dailyGoal = parseInt(e.target.value, 10) || 20; save(); toast('Цель дня: ' + state.settings.dailyGoal);
   } else if (id === 'set_dir'){
     state.settings.direction = e.target.value; save();
+  } else if (id === 'set_portion'){
+    state.settings.portion = parseInt(e.target.value, 10) || 0; save(); toast('Порция: ' + (state.settings.portion || 'без ограничения'));
+  } else if (id === 'set_course'){
+    state.settings.course = e.target.value; _cpC = null; save(); toast('Порядок новых слов обновлён');
+  } else if (id === 'set_smart'){
+    state.settings.smartQuiz = e.target.checked; save();
+  } else if (id === 'set_calm'){
+    state.settings.calm = e.target.checked; save(); applyTheme();
+  } else if (id === 'set_swipes'){
+    state.settings.swipes = e.target.checked; save();
   } else if (id === 'set_new'){
     state.settings.newLimit = Math.max(0, parseInt(e.target.value, 10) || 0); save();
   } else if (id === 'set_tts'){
@@ -4105,6 +4476,21 @@ document.addEventListener('keydown', function(e){
     else if (e.key === 's' || e.key === 'S'){ if (quiz.queue[quiz.i]) speakCard(byId(quiz.queue[quiz.i].id)); }
     return;
   }
+  var kk = (e.key || '').toLowerCase();
+  if (view !== 'study' && view !== 'quiz'){
+    if (document.querySelector('#gpov.open,#kjov.open,#kjq.open,#kjw-ov.open')) return;
+    if (view === 'listen' && window.Player && Player.key(e)){ e.preventDefault(); return; }
+    var NAV = {h: 'home', l: 'path', g: 'gpath', k: 'kanji', p: 'progress', a: 'list', d: 'data', u: 'listen'};
+    if (NAV[kk]){ e.preventDefault(); go(NAV[kk]); return; }
+    if (view === 'home'){
+      if (kk === 'r'){ e.preventDefault(); startReview(undefined, 'home', portionCap()); return; }
+      if (kk === 'q'){ e.preventDefault(); startQuick(5); return; }
+      if (kk === 't'){ e.preventDefault(); startQuiz(); return; }
+    }
+    if (e.key === '?') toast('H главная · L лексика · G грамматика · K кандзи · P прогресс · A архив · D данные · R повторение · Q быстрая сессия');
+    return;
+  }
+  if (view === 'study' && study && e.key === 'Escape'){ e.preventDefault(); exitStudy(); return; }
   if (view !== 'study' || !study) return;
   if (e.key === ' ' || e.code === 'Space' || e.key === 'Enter'){
     if (tg === 'BUTTON' && e.key === 'Enter') return;
@@ -4118,6 +4504,29 @@ document.addEventListener('keydown', function(e){
     speakCard(shownCard);
   }
 });
+(function(){
+  var ts = null;
+  function reset(){ if (ts && ts.el){ ts.el.style.transform = ''; ts.el.style.opacity = ''; ts.el.removeAttribute('data-sw'); } ts = null; }
+  document.addEventListener('touchstart', function(e){
+    if (view !== 'study' || !study || !study.flipped || state.settings.swipes === false || e.touches.length !== 1){ ts = null; return; }
+    var f = e.target.closest && e.target.closest('.flash'); if (!f || e.target.closest('.tools')){ ts = null; return; }
+    var t = e.touches[0]; ts = {x: t.clientX, y: t.clientY, t: Date.now(), el: f, lock: 0, dx: 0};
+  }, {passive: true});
+  document.addEventListener('touchmove', function(e){
+    if (!ts) return; var t = e.touches[0], dx = t.clientX - ts.x, dy = t.clientY - ts.y;
+    if (!ts.lock){
+      if (Math.abs(dy) > 14 && Math.abs(dy) >= Math.abs(dx) * 0.6){ reset(); return; }     // это прокрутка — не вмешиваемся
+      if (Math.abs(dx) > 16 && Math.abs(dx) > Math.abs(dy) * 2) ts.lock = 1; else return;
+    }
+    ts.dx = dx; ts.el.style.transform = 'translateX(' + (dx * 0.6) + 'px) rotate(' + (dx / 45) + 'deg)'; ts.el.style.opacity = String(1 - Math.min(0.45, Math.abs(dx) / 520));
+    ts.el.setAttribute('data-sw', dx > 0 ? 'good' : 'again');
+  }, {passive: true});
+  document.addEventListener('touchend', function(){
+    if (!ts) return; var dx = ts.dx, ok = ts.lock && Math.abs(dx) > 110 && (Date.now() - ts.t) < 1000;
+    reset(); if (ok) grade(dx > 0 ? 2 : 0);
+  }, {passive: true});
+  document.addEventListener('touchcancel', reset, {passive: true});
+})();
 window.addEventListener('resize', function(){ setHH(); var cv = $('#confetti'); if (cv && !confettiOn){ cv.width = window.innerWidth; cv.height = window.innerHeight; } });
 
 (function(){ var t = new Image(); t.onerror = function(){ if (document.getElementById('imgwarn')) return; var d = document.createElement('div'); d.id = 'imgwarn'; d.innerHTML = '<span>⚠ Не найдена папка <b>img/</b> рядом с index.html — фоны глав и приложения не загрузятся. Распакуйте <b>img.zip</b> в папку приложения и обновите страницу (Ctrl+F5).</span><button type="button" aria-label="Закрыть">✕</button>'; d.querySelector('button').onclick = function(){ d.parentNode.removeChild(d); }; document.body.insertBefore(d, document.body.firstChild); }; t.src = 'img/bg-app.jpg'; })();
@@ -4130,6 +4539,23 @@ window.addEventListener('resize', function(){ setHH(); var cv = $('#confetti'); 
   d.innerHTML = '<span>⚠ Устаревшие файлы: <b>' + bad.join(', ') + '</b>. Замените их в папке приложения и обновите страницу (Ctrl+F5).</span><button type="button" aria-label="Закрыть">✕</button>';
   d.querySelector('button').onclick = function(){ d.parentNode.removeChild(d); };
   document.body.insertBefore(d, document.body.firstChild);
+})();
+// Длинное слово на карточке/в тесте (например, おはようございます) подгоняем под ширину, чтобы оно не рвалось посередине
+function fitJp(){
+  var els = document.querySelectorAll('.flash .jp:not(.ruf), .back .jpb, .qcard .jp:not(.ruf)');
+  for (var i = 0; i < els.length; i++){
+    var el = els[i]; el.style.fontSize = ''; var w = el.clientWidth; if (!w) continue;
+    var fs = parseFloat(getComputedStyle(el).fontSize) || 0; if (!fs) continue;
+    el.style.whiteSpace = 'nowrap'; var sw = el.scrollWidth; el.style.whiteSpace = '';
+    if (sw > w + 1){ el.style.fontSize = Math.max(30, Math.floor(fs * w / sw * 0.97)) + 'px'; }
+  }
+}
+(function(){
+  var raf = 0; function sched(){ if (!raf) raf = requestAnimationFrame(function(){ raf = 0; try { fitJp(); } catch (e) {} }); }
+  var root = document.getElementById('app'); if (root && window.MutationObserver) new MutationObserver(sched).observe(root, {childList: true, subtree: true});
+  window.addEventListener('resize', sched); document.addEventListener('click', sched, true);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(sched);
+  sched();
 })();
 applyLite();
 window.addEventListener('resize', function(){ clearTimeout(gLiteT); gLiteT = setTimeout(function(){ applyLite(true); if (LITE && document.getElementById('gmap')) gpApply(); }, 250); });
@@ -4352,7 +4778,7 @@ document.addEventListener('click', function(e){
   if (a === 'nextreg'){ if (g.reg < GREG.length - 1) g.reg++; save(); gl = null; gRefresh(); return; }
   if (!gl || gl.fl === 'ok') return;
   var l = gl.R.l, q = gl.q;
-  if (a === 'say'){ speak(l.st.map(function(x){ return x[0].replace(/[【】]/g, '').replace(/^[^：]*：/, ''); }).join('　')); return; }
+  if (a === 'say'){ gSaySeq(l.st.map(function(x){ var nm = (x[0].match(/^([^：]*)：/) || [])[1], id = GSAY_NAMES[nm]; return {text: x[0].replace(/[【】]/g, '').replace(/^[^：]*：/, ''), sp: id ? castById(id) : undefined}; })); return; }
   if (a === 'next'){ gNext(); return; }
   if (a === 'add'){ q.ans.push(i); gRefresh(); return; }
   if (a === 'rm'){ q.ans.splice(i, 1); gRefresh(); return; }

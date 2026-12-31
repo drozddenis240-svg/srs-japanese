@@ -2,11 +2,12 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-zqbqdexZ+wtgiwqHk2YJGLZgsmx5xuR4brp4lnt5Zfc=' 'sha256-P4gpijh0i8mwE9MMahUoI6kPSSFN5ZA144USRaXrKGg=' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; media-src 'self' blob: https://translate.google.com; connect-src 'self' https://cdn.jsdelivr.net https://*.supabase.co wss://*.supabase.co; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#2a2070">
 <title>日本語 SRS — карточки Genki</title>
-<script>(function(){try{var s=(JSON.parse(localStorage.getItem('jpsrs.v1')||'{}').settings)||{},m=s.lite,e=document.documentElement,mob=matchMedia('(max-width:768px)').matches||matchMedia('(pointer:coarse)').matches;e.classList.toggle('lite',m==='on'||(m!=='off'&&mob));e.classList.toggle('nolite',m==='off');}catch(x){}})();</script>
+<script>(function(){try{var s=(JSON.parse(localStorage.getItem('jpsrs.v1')||'{}').settings)||{},m=s.lite,e=document.documentElement,mob=matchMedia('(max-width:768px)').matches||matchMedia('(pointer:coarse)').matches;e.classList.toggle('lite',m==='on'||(m!=='off'&&mob));e.classList.toggle('nolite',m==='off');var t=s.theme;if(t&&t!=='sakura')e.setAttribute('data-theme',t);}catch(x){}})();</script>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
@@ -15,7 +16,10 @@
 <meta name="apple-mobile-web-app-title" content="日本語 SRS">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="description" content="Карточки и путь по учебнику Genki I–II с интервальным повторением">
-<link rel="stylesheet" href="style.css?v=13">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&family=Shippori+Mincho:wght@500;700&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap">
+<link rel="stylesheet" href="style.css?v=28">
 
 </head>
 <body>
@@ -26,6 +30,7 @@
       <button data-view="home" data-k="家">Главная</button>
       <button data-view="path" data-k="道">Лексика</button>
       <button data-view="gpath" data-k="法">Грамматика</button>
+      <button data-view="kanji" data-k="字">Кандзи</button>
       <button data-view="progress" data-k="進">Прогресс</button>
       <button data-view="list" data-k="言">Архив</button>
       <button data-view="data" data-k="記">Данные</button>
@@ -33,9 +38,10 @@
   </div>
 </header>
 <main id="app"></main>
+<noscript><p style="padding:24px;color:#fff">Для работы приложения нужен включённый JavaScript.</p></noscript>
 
 <div class="modal" id="modal">
-  <div class="box">
+  <div class="box" role="dialog" aria-modal="true" aria-label="Редактирование карточки">
     <h3>Редактировать карточку</h3>
     <label>Японский (кандзи/кана)</label><input type="text" id="e_jp">
     <label>Чтение (хирагана)</label><input type="text" id="e_reading">
@@ -49,23 +55,47 @@
     </div>
   </div>
 </div>
-<div class="modal" id="celebrate"><div class="box cel" id="celBox"></div></div>
-<div class="modal" id="lvlModal"><div class="box" id="lvlBox"></div></div>
+<div class="modal" id="celebrate"><div class="box cel" id="celBox" role="dialog" aria-modal="true" aria-label="Награда"></div></div>
+<div class="modal" id="lvlModal"><div class="box" id="lvlBox" role="dialog" aria-modal="true" aria-label="Урок"></div></div>
 <datalist id="taglist"></datalist>
-<div id="toast"></div>
-<canvas id="confetti"></canvas>
+<div id="toast" role="status" aria-live="polite"></div>
+<canvas id="confetti" aria-hidden="true"></canvas>
 <input type="file" id="fileJson" accept=".json,application/json,.csv,.txt,.tsv" style="display:none">
 <script src="config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
-<script src="storage.js?v=13"></script>
+<script src="storage.js?v=17"></script>
+<script src="course.js?v=16"></script>
+<script src="player.js?v=17"></script>
+<script src="data-kanji.js?v=5"></script>
+<script src="kanji.js?v=7"></script>
+<script src="kanji-world.js?v=5"></script>
+<script src="kanji-lesson.js?v=2"></script>
+<script src="kanji-write.js?v=1"></script>
+<script src="kanji-quiz.js?v=4"></script>
 <script src="data-vocab.js?v=12"></script>
-<script src="data-grammar.js?v=12"></script>
+<script src="data-vocab-meta.js?v=2"></script>
+<script src="data-grammar.js?v=13"></script>
 <script src="data-images.js?v=12"></script>
 <script src="data-map.js?v=12"></script>
-<script src="app.js?v=13"></script>
+<script src="app.js?v=30"></script>
 <script>
 if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
-  window.addEventListener('load', function(){ navigator.serviceWorker.register('sw.js').catch(function(){}); });
+  window.addEventListener('load', function(){
+    navigator.serviceWorker.register('sw.js').then(function(reg){
+      function bar(){
+        if (document.getElementById('updbar')) return;
+        var d = document.createElement('div'); d.id = 'updbar';
+        d.innerHTML = '<span>Доступна новая версия</span><button type="button">Обновить</button>';
+        d.querySelector('button').onclick = function(){ location.reload(); };
+        document.body.appendChild(d);
+      }
+      reg.addEventListener('updatefound', function(){
+        var w = reg.installing; if (!w) return;
+        w.addEventListener('statechange', function(){ if (w.state === 'installed' && navigator.serviceWorker.controller) bar(); });
+      });
+      document.addEventListener('visibilitychange', function(){ if (!document.hidden) reg.update().catch(function(){}); });
+    }).catch(function(){});
+  });
 }
 </script>
 

@@ -24,6 +24,7 @@ function readMeta(){
 function writeMeta(){ try { localStorage.setItem(META, JSON.stringify(meta)); } catch (e) {} }
 
 /* ---------- локальное хранилище ---------- */
+var corruptSeen = false;                 // были ли при чтении повреждённые локальные данные (приложение сообщит об этом пользователю)
 function readLocal(){
   var raw = null;
   try {
@@ -32,6 +33,7 @@ function readLocal(){
     lastStr = null;
     return JSON.parse(raw);
   } catch (e) {
+    corruptSeen = true;
     try { localStorage.setItem(KEY + '_corrupt', String(raw || '')); } catch (e2) {}
     return null;
   }
@@ -82,10 +84,42 @@ function mergeCards(a, b){
   });
   return order.map(function(id){ return map[id]; });
 }
+// «Кандзи»: прогресс (done/lv/opened) сливается по максимуму; частично стёртый слой (scr) — берём вариант с большим процентом;
+// текущий ход (run) — более свежий; режим отображения — локальный.
+function mergeKj(a, b){
+  if (!a) return b; if (!b) return a;
+  var x = {}, y = {}, k, out, scr = {}, id;
+  for (k in a) if (Object.prototype.hasOwnProperty.call(a, k) && k !== 'scr' && k !== 'run' && k !== 'mode') x[k] = a[k];
+  for (k in b) if (Object.prototype.hasOwnProperty.call(b, k) && k !== 'scr' && k !== 'run' && k !== 'mode') y[k] = b[k];
+  out = mergeVal(x, y);
+  [a.scr, b.scr].forEach(function(m){
+    if (!m || typeof m !== 'object') return;
+    for (id in m) if (Object.prototype.hasOwnProperty.call(m, id) && m[id] && typeof m[id] === 'object'){
+      if (!scr[id] || (m[id].p || 0) > (scr[id].p || 0)) scr[id] = m[id];
+    }
+  });
+  for (id in scr) if (out.opened && out.opened[id]) delete scr[id];
+  out.scr = scr;
+  var ra = a.run, rb = b.run;
+  if (ra && rb) out.run = (rb.ts || 0) > (ra.ts || 0) ? rb : ra; else if (ra || rb) out.run = ra || rb;
+  if (a.mode) out.mode = a.mode; else if (b.mode) out.mode = b.mode;
+  return out;
+}
+// «надгробия» удалённых карточек {id: время удаления}: чтобы слияние не воскрешало то, что удалили на другом устройстве
+function mergeDel(a, b){
+  var out = {}, k;
+  [a, b].forEach(function(m){ if (m && typeof m === 'object') for (k in m) if (typeof m[k] === 'number' && m[k] > (out[k] || 0)) out[k] = m[k]; });
+  return out;
+}
 function merge(local, remote){
   var out = {};
-  out.cards = mergeCards(local.cards, remote.cards);
+  out.del = mergeDel(local.del, remote.del);
+  out.cards = mergeCards(local.cards, remote.cards).filter(function(c){
+    var t = out.del[c.id];                                   // удалена после создания и после последнего повторения → не возвращаем
+    return !(t && t > (c.created || 0) && t >= (c.last || 0));
+  });
   ['stats', 'path', 'gram', 'gp'].forEach(function(k){ out[k] = mergeVal(local[k], remote[k]); });
+  out.kj = mergeKj(local.kj, remote.kj);
   // серия: берём ту сторону, где день занятий новее
   var ls = local.stats || {}, rs = remote.stats || {};
   if (out.stats && ls.lastDay !== rs.lastDay) out.stats.streak = (ls.lastDay || '') > (rs.lastDay || '') ? ls.streak : rs.streak;
@@ -290,11 +324,13 @@ window.Store = {
   readLocal: readLocal,
   save: save,
   mergeVal: mergeVal,
+  mergeKj: mergeKj,
   merge: merge,
   bind: bind,
   sync: sync,
   ui: ui,
   panelHTML: panelHTML,
-  status: statusText
+  status: statusText,
+  wasCorrupt: function(){ return corruptSeen; }
 };
 })();
