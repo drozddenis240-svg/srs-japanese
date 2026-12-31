@@ -5,3 +5,8 @@ audio/*.wav
 audio/*.lnk
 tools/.voicevox-cache/
 tools/__pycache__/
+
+audio/*.mp3
+audio/s/
+audio/w/
+*.pyc
