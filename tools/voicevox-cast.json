@@ -1,0 +1,38 @@
+{
+  "_comment": "Голоса VOICEVOX для персонажей приложения. Числа — id СТИЛЯ из --list-speakers. Раздел cast используется генератором историй (story-N); roles пока справочный; defaults — голоса для слов и примеров, если не задан --speaker.",
+  "cast": {
+    "yuki": 8,
+    "ken": 11,
+    "haru": 27,
+    "sota": 51,
+    "baba": 74,
+    "jiji": 53,
+    "misaki": 122,
+    "take": 52
+  },
+  "names": {
+    "yuki": "春日部つむぎ ノーマル",
+    "ken": "玄野武宏 ノーマル",
+    "haru": "後鬼 人間ver.",
+    "sota": "†聖騎士 紅桜† ノーマル",
+    "baba": "琴詠ニア ノーマル",
+    "jiji": "麒ヶ島宗麟 ノーマル",
+    "misaki": "暁記ミタマ ノーマル",
+    "take": "雀松朱司 ノーマル"
+  },
+  "roles": {
+    "author": 21,
+    "narrator": 31,
+    "announcer": 30,
+    "mary": 2,
+    "teacher": 13,
+    "friend_m": 12,
+    "friend_f": 10,
+    "whisper": 36,
+    "spare": 3
+  },
+  "defaults": {
+    "vocab": [8],
+    "examples": [8, 11]
+  }
+}

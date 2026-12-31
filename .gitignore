@@ -1,2 +1,7 @@
 
 icons/
+
+audio/*.wav
+audio/*.lnk
+tools/.voicevox-cache/
+tools/__pycache__/
